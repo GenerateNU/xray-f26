@@ -1,92 +1,75 @@
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
-#include <zephyr/drivers/uart.h>
+#include <zephyr/drivers/can.h>
 #include <zephyr/sys/printk.h>
-#include <zephyr/sys/ring_buffer.h>
 
-#include "feather_uart.h"
+#define IMU_ID 0x201
+#define DISTANCE_ID 0x202
+#define PAN_ID  0x203
+#define TILT_ID 0x204
 
-#include "motors.h"
+CAN_MSGQ_DEFINE(rx_msgq_motor, 10);
 
-#define STX 0x02
-#define ETX 0x03
+static const struct device *const can_dev = DEVICE_DT_GET(DT_CHOSEN(zephyr_canbus));
 
-#define ACK 0x06
-#define NAK 0x15
+void can_rx_motor(void *p1, void *p2, void *p3) {
+    struct can_frame frame;
 
-RING_BUF_DECLARE(buf_pc, 20);
-K_SEM_DEFINE(pc_send_sem, 0, 1);
+	while (1) {
+		k_msgq_get(&rx_msgq_motor, &frame, K_FOREVER);
 
-typedef struct {
-    int len;
-    uint8_t frame[10];
-} tx_frame;
-
-typedef enum {
-    IDLE,
-    GET_SCAN_DATA,
-    SEND_SCAN_DATA,
-} pc_mcu_communication_t;
-
-volatile pc_mcu_communication_t pc_mcu_communication_state = IDLE;
-
-K_MSGQ_DEFINE(pc_tx_q, sizeof(tx_frame), 8, 1);
-
-static const struct device *uart_pc = DEVICE_DT_GET(DT_NODELABEL(cdc_acm_uart0));
-
-volatile bool MOTOR_START = false;
-
-// callback for when data arrives on the rx line
-void pc_rx_uart_cb(const struct device *dev, void *user_data) {
-    uint8_t buf;
-    int num_bytes;
-
-    uart_irq_update(dev);
-
-    while (uart_irq_rx_ready(dev)) {
-        num_bytes = uart_fifo_read(dev, &buf, sizeof(buf));
-        if (num_bytes <= 0) {
-            break;              // FIFO empty: exit instead of looping forever
-        }
-        
-        if (num_bytes > 0) {
-            printk("%u", buf);
-            if (buf == STX) {
-                // move motors
-                MOTOR_START = true;
-            }
-        }
+        printk("hi");
     }
 }
 
-int pc_serial_isr_init() {
-    // setup
-    if (!device_is_ready(uart_pc)) {
-        return -1;
+static void tx_done(const struct device *dev, int error, void *user_data)
+{
+    if (error != 0) {
+        printk("tx error %d\n", error);
     }
+}
 
-    uart_irq_callback_user_data_set(uart_pc, pc_rx_uart_cb, NULL);
+int send_can_msg(int id, int data) {
+    printk("sending");
 
-    uart_irq_rx_enable(uart_pc);
+    struct can_frame frame = {
+        .id = id,
+        .flags = 0,
+        .dlc = 1,
+        .data = { data },
+    };
+
+    return can_send(can_dev, &frame, K_MSEC(100), tx_done, NULL);
+}
+
+int motor_pcb_can_init() {
+    if (!device_is_ready(can_dev)) {
+		return -1;
+	}
+
+    const struct can_filter can_filter_main = {
+        .id = 0,
+        .mask = 0,
+        .flags = 0,
+    };
+
+    can_add_rx_filter_msgq(can_dev, &rx_msgq_motor, &can_filter_main);
+
+    if (can_start(can_dev) != 0) {
+        return -1;
+    };
+
     return 0;
 }
 
-int main(void)
-{
-    printk("starting\n");
-
-    pc_serial_isr_init();
-
-    axis_setup(&z_axis);
-    axis_enable(&z_axis);
-    motor_power();
+int main(void) {
+    if (motor_pcb_can_init() != 0) {
+		printk("CAN setup failed");
+	}
 
     while (true) {
-        if (MOTOR_START) {
-            axis_move(&z_axis, 1600, 1, 500);
-        }
-
-        printk("starting\n");
-        k_msleep(5000);
+        printk("line 66");
+        send_can_msg(IMU_ID, 2);
+        k_msleep(1000);
     }
 }

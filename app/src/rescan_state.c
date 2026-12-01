@@ -4,8 +4,9 @@
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/ring_buffer.h>
 
-#include "pcb_serial.h"
-#include "feather_uart.h"
+#include "main_to_app.h"
+#include "feather_to_motor.h"
+#include "main_pcb_can.h"
 
 bool rescan() {
     uint8_t threshold_msg = {STX, '!', '!', ETX};

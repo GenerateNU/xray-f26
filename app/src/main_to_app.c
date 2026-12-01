@@ -4,7 +4,8 @@
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/ring_buffer.h>
 
-#include "feather_uart.h"
+#include "feather_to_motor.h"
+#include "main_pcb_can.h"
 
 #define STX 0x02
 #define ETX 0x03
@@ -59,7 +60,7 @@ int pc_rx_wake_response() {
         ring_buf_get(&buf_pc, buf, sizeof(buf));
 
         if (buf[0] == '@') {
-            uart_poll_out(uart_pc, ACK);
+            add_pc_tx_msg(ACK, 1);
             return 0;
         }
     }
@@ -115,6 +116,7 @@ int add_pc_tx_msg(uint8_t data[], uint8_t len)
     if (len > 8) {
         return -1;
     }
+    
     msg.len = len;
     memcpy(msg.frame, data, len);
 
@@ -157,6 +159,19 @@ int send_scan_data_to_pc() {
         packet[...] = checksum
         packet[...] = EXT
     */
+    
+    uint8_t rad;
+    rad = k_msgq_get(&pc_tx_q, &rad, K_FOREVER);
+
+    if (rad >= threshold && !RESCAN) {
+        // activate interupt.
+        // irq_enable(IRQ_Radiation);
+        RESCAN = true;
+    }
+
+    packet[0] = STX;
+    packet[1] = rad;
+    packet[3] = ETX;
 
     return add_pc_tx_msg(packet, packet_len);
 }

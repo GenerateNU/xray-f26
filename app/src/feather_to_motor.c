@@ -8,7 +8,7 @@
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/ring_buffer.h>
 
-#include "pcb_serial.h"
+#include "motor_pcb_can.h"
 
 #define RADIATIONINDEX 1
 #define CEHCKSUMINDEX 2
@@ -19,11 +19,7 @@
 static const struct device *uart_feather = DEVICE_DT_GET(DT_NODELABEL(usart1));
 
 //single buffer for now
-RING_BUF_DECLARE(bufA, 128);
-
-// buffer with only radiation data one for rescaning and one for sending to pc.
-K_MSGQ_DEFINE(rescan_q, 1, 20, 1);
-K_MSGQ_DEFINE(pc_tx_q, 1, 20, 1);
+RING_BUF_DECLARE(buf_feather_data, 128);
 
 K_SEM_DEFINE(semFeather, 0, 1);
 
@@ -41,7 +37,7 @@ void feather_rx_uart_cb(const struct device *dev, void *user_data) {
     while (uart_irq_rx_ready(dev)) {
         num_bytes = uart_fifo_read(dev, buf, sizeof(buf));
         if (num_bytes > 0) {
-            ring_buf_put(&bufA, buf, num_bytes);
+            ring_buf_put(&buf_feather_data, buf, num_bytes);
             k_sem_give(&semFeather);
         }
     }
@@ -58,20 +54,9 @@ int parse_packet(uint8_t frame[]) {
         return -1;
     }
 
-    if (radiation >= threshold && !RESCAN) {
-        // activate interupt.
-        // irq_enable(IRQ_Radiation);
-        RESCAN = true;
-    }
-
     printk("%d\n", radiation);
-
-    // single buffer for now
-    if (RESCAN) {
-        k_msgq_put(&rescan_q, &radiation, K_FOREVER);
-    }
     
-    k_msgq_put(&pc_tx_q, &radiation, K_FOREVER);
+    send_can_msg(RAD_ID, radiation);
 
     /* double buffer
     if (ring_buf_space_get(&bufA) == 0) {
@@ -94,7 +79,7 @@ void buf_reader(void *p1, void *p2, void *p3) {
         k_sem_take(&semFeather, K_FOREVER);
 
         int num_bytes;
-        while ((num_bytes = ring_buf_get(&bufA, buf, sizeof(buf))) > 0) {
+        while ((num_bytes = ring_buf_get(&buf_feather_data, buf, sizeof(buf))) > 0) {
             for (int i = 0; i < num_bytes; i++) {
                 uint8_t b = buf[i];
 
