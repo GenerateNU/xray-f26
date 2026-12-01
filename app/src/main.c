@@ -1,6 +1,14 @@
 // #include <stdio.h>
 #include <zephyr/kernel.h>
-#include "motors.h"
+
+#include "xyzmotors/motors.h"
+#include "xyzmotors/motion_planner.h"
+//#include "xyzmotors/stepgen.h"
+#include "xyzmotors/jog_serial.h"
+#include "xyzmotors/diag.h"
+
+#include <stdio.h>
+
 // zephyr/device.h is included eventually through kernel.h
 #include <zephyr/drivers/gpio.h>
 
@@ -110,9 +118,17 @@ int main(void)
     }
     k_msleep(1000);
     
+    /* 
     
+    if (stepgen_init() != 0) {
+        return 0;
+    }
 
-    if (axis_setup(&x_axis) != 0) {
+    */
+
+/*
+
+ if (axis_setup(&x_axis) != 0) {
         return 0;
     }
     if (axis_setup(&y_axis) != 0) {
@@ -128,13 +144,9 @@ int main(void)
         return 0;
     }
 
-
-    //axis_move(&z_axis, 1600, 1, 500);
-    //axis_move(&z_axis, 1600, 0, 500);
-
     gpio_pin_configure_dt(&fw_status_pin, GPIO_OUTPUT_INACTIVE);
 
-     while (true) {
+    while (true) {
         if (gpio_pin_get_dt(&z_axis.nfault) == 1) {   // driver says FAULT
             gpio_pin_toggle_dt(&fw_status_pin);
             k_msleep(100);                            // fast blink = fault
@@ -147,5 +159,26 @@ int main(void)
         axis_move(&z_axis, 1600, 0, 500);
         gpio_pin_set_dt(&fw_status_pin, 0); 
         k_msleep(250);
+
+}
+}
+
+
+*/
+
+    diag_print_reset_cause();    // DIAG: why did we last reboot?
+
+    axis_setup(&x_axis);
+    axis_setup(&y_axis);
+    axis_setup(&z_axis);
+
+    motor_power();
+    axis_enable(&x_axis);
+    
+    jog_serial_init();
+
+    while (true) {
+        jog_serial_poll();      // handle a command from the app, if one arrived
+        k_msleep(10);
     }
 }
