@@ -167,24 +167,8 @@ JOG:
 
 /*
 
- if (axis_setup(&x_axis) != 0) {
-        return 0;
-    }
-    if (axis_setup(&y_axis) != 0) {
-        return 0;
-    }
-    if (axis_setup(&z_axis) != 0) {
-        return 0;
-    }
 
-    if (motor_power() != 0) return 0;  
-
-    if (axis_enable(&z_axis) != 0) {
-        return 0;
-    }
-
-    gpio_pin_configure_dt(&fw_status_pin, GPIO_OUTPUT_INACTIVE);
-
+    MOTOR MOVEMEBT CODE: 
     while (true) {
         if (gpio_pin_get_dt(&z_axis.nfault) == 1) {   // driver says FAULT
             gpio_pin_toggle_dt(&fw_status_pin);
