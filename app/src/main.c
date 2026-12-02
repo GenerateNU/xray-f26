@@ -62,7 +62,7 @@ int main(void)
 
             <EXIT WHEN> all messages are turned into a structured format --> MOTION COMMANDS
 
-    [MOTION COMAMNDS]
+    [MOTION COMAMNDS]: BOOTING UP MOTIONS
  */ 
     axis_setup(&x_axis);
     axis_setup(&y_axis);
