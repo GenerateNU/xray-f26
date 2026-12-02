@@ -6,46 +6,45 @@
 /*
     MOTOR BOARD STATE MACHINE (pan + tilt), based on the Main Board's FSM
 
-    The IMU and distance sensor run in their own threads (imu.c, distance_sensor.c)
-    and keep printing on their own. This file only runs the motors.
+    The IMU and distance sensor run in their own threads and keep printing on their own. This file only runs the motors will add the sensors once the interrupt pins are soldered to it .
 
     CASE HOMING
         turn the motors on and find position 0 for tilt, then pan.
         limit switches connected   -> creep toward each switch, back off a little = 0
         limit switches NOT connected -> wherever the motors are now = 0
-        <EXIT WHEN> homing success -> CASE IDLE (or straight to CASE TASK if a command is waiting)
-                    homing fails   -> CASE ERROR (critical)
+        <EXIT WHEN> homing success -> CASE IDLE 
+                    homing fails   -> CASE ERROR 
 
     CASE IDLE
-        wait for a command. LATER: commands come from the Main Board (CAN / UART).
-        FOR NOW: a test thread sends them (see TEST_MODE) through the same queue.
-        <EXIT WHEN> command given -> CASE TASK
+        wait for a command. LATER : commands will come from the Main Board (CAN / UART).
+        FOR NOW : a test thread sends them (via TEST_MODE) through the same queue.
+        <EXITs WHEN> command given -> CASE TASK
 
     CASE TASK
         [COMMAND]        GO_TO_FACE + face / HOME / STOP
         [MOTION PLAN]    face -> target pan + tilt angles -> how far each motor moves
-        [MOTION EXECUTE] tilt first, then pan, with the speed ramp
+        [MOTION EXECUTE] tilt it first, then pan it and then , with the speed ramp
         <EXIT WHEN> move done                    -> CASE TASK COMPLETED
                     limit switch hit / nFAULT     -> CASE ERROR (critical)
 
     CASE TASK COMPLETED
-        report "done", then wait up to 2 minutes for another command.
+        report "done" , then wait up to 2 minutes for another command.
         <EXIT WHEN> new command          -> CASE TASK
                     no command in 2 min  -> CASE STOP MACHINE
 
-    CASE ERROR (critical: nFAULT / limit switch / homing failed)
-        motors turned off, LED blinks fast.
+    CASE ERROR ( critical: nFAULT / limit switch / homing failed )
+        motors are turned off , LED blinks fast.
         <EXIT WHEN> a HOME command (the "full reset") -> CASE HOMING
                     (pressing RESET on the board also restarts at CASE HOMING)
 
     CASE STOP MACHINE
-        move pan + tilt back to 0 (parked), then turn the motors off.
+        move pan + tilt back to 0 default settings , then turn the motors off.
         <EXIT WHEN> parked -> CASE IDLE (the next command homes first)
 
     Non-critical errors (radiation) are handled by the Main Board, not here.
 */
 
-/* ================= settings ================= */
+/* settings  */
 
 #define PAN_AXIS            (&r2_axis)
 #define TILT_AXIS           (&r1_axis)
@@ -57,7 +56,7 @@
 /* limit switches: 0 = NOT connected (ignored), 1 = connected (used for homing + safety) */
 #define USE_LIMIT_SWITCHES  0
 
-/* MUST match MICROSTEPS in rot_motors.c (1 = full stepping, 4 = 1/4 microstepping) */
+/* MUST match MICROSTEPS in rot_motors.c (1 = full stepping for  4 = 1/4 microstepping) */
 #define MICROSTEPS          1
 #define STEPS_PER_DEG       (200.0 * MICROSTEPS / 360.0)
 
@@ -81,7 +80,7 @@
 
 #define TASK_DONE_TIMEOUT_MS (2 * 60 * 1000)       // 2 minutes with no command -> stop machine
 
-/* ================= faces ================= */
+/*  faces  */
 
 /* where pan and tilt need to be for each face, in degrees from position 0 */
 struct face {
