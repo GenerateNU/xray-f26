@@ -30,6 +30,16 @@ int motor_command(const char *line) {
         printk("OK STOP\n");
         return 0;
     }
+    // ARM: re-power + re-enable after a STOP (or a failed boot)
+    if (strcmp(line, "ARM") == 0) {
+        if (motors_arm() != 0) {
+            printk("ERR ARM_FAILED\n");
+            return -1;
+        }
+        printk("OK ARM\n");
+        return 0;
+    }
+
     /*
 
     if (strcmp(line, "HOME") == 0) {
@@ -69,6 +79,11 @@ int motor_command(const char *line) {
         const struct axis *axis = axis_from_letter(axis_letter);
         if (axis == NULL) {
             printk("ERR BAD_AXIS\n");
+            return -1;
+        }
+
+        if (!motors_is_armed()) {
+            printk("ERR NOT_ARMED\n");   // STOP'd or boot failed -> send ARM first
             return -1;
         }
 

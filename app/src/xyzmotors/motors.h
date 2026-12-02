@@ -3,6 +3,7 @@
 
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/spi.h>
+#include <stdbool.h>
 
 /* what is in each axis */
 struct axis {
@@ -31,5 +32,11 @@ int axis_enable(const struct axis *axis);
 int axis_move(const struct axis *axis, int steps, int dir, uint32_t step_interval_us);
 
 void safe_trigger(void);
+
+/* motor_power() + axis_enable() on every armed axis. 0 = ready to jog */
+int motors_arm(void);
+
+/* false after boot failure or any safe_trigger() (e.g. STOP) */
+bool motors_is_armed(void);
 
 #endif

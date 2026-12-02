@@ -48,6 +48,8 @@ int jog_serial_init(void) {
     if (!device_is_ready(uart_pc)) {
         return -1;
     }
+
+    printf("jog_serial_init: uart_pc is ready\n");
     uart_irq_callback_user_data_set(uart_pc, pc_rx_isr, NULL);
     uart_irq_rx_enable(uart_pc);
     return 0;
@@ -55,6 +57,7 @@ int jog_serial_init(void) {
 
 void jog_serial_poll(void) {
     if (cmd_ready) {
+        printf("jog_serial_poll: command ready: %s\n", rx_line);
         int result = motor_command(rx_line);
         reply(result == 0 ? "OK\n" : "ERR\n");
         cmd_ready = false;                     

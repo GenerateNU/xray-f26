@@ -43,17 +43,30 @@ Z AXIS
 
 //TRQ_DAC_VALUE for Z: 0xC9
 
-// TRQ_DAC_VALUE FOR X: 0xB4, 0x80, 0x20
+// TRQ_DAC_VALUE FOR X: 0xB4, 0x80, 0x33(2A), (50%) 0x40
 
 */
 // VREF / current
 #define DRV_REG_CTRL11   0x0E   // TRQ_DAC: the current dial (0-255)
 #define DRV_REG_CTRL13   0x10   // VREF_INT_EN lives in bit 1
-#define TRQ_DAC_VALUE    0x20
+#define TRQ_DAC_VALUE    0x19 // 1 Amp
 //#define TRQ_DAC_VALUE    0x97 
 #define DRV_REG_CTRL10   0x0D   // ISTSL: holding current
-#define ISTSL_VALUE      TRQ_DAC_VALUE   // same as moving current (for now)
-#define CTRL13_VREF_INT  0x12   // internal 3.3V reference on (bit 1), rest at default
+#define ISTSL_VALUE      0x00   // holding current, used ONLY when standstill mode is on (see CTRL12 below)
+                                // IHOLD = ISTSL if ISTSL < TRQ_DAC, else = TRQ_DAC
+                                // !! 0x00 = ~zero holding current -> motor goes limp when idle. never on Z.
+#define CTRL13_VREF_INT  0x12   // internal 3.3V reference on (bit 1)
+                                // bits 7-2 = TSTSL_DLY = 000100b -> wait 4 x 16ms = 64ms after last STEP
+                                //            before dropping to holding current (datasheet default)
+
+// ===== STANDSTILL POWER SAVING MODE (datasheet 7.3.10, CTRL12 @ 0x0F) =====
+// when ON: 64ms after the last STEP pulse, current ramps down TRQ_DAC -> ISTSL
+//          next STEP pulse jumps straight back to TRQ_DAC (run current).
+// to turn OFF: change CTRL12_VALUE to 0x20 (datasheet default, EN_STSL = 0)
+#define DRV_REG_CTRL12   0x0F
+#define EN_STSL_BIT      0x80   // bit 7: 1 = standstill mode ON
+#define TSTSL_FALL_4MS   0x20   // bits 6-3 = 0100b: ramp down 1 TRQ_DAC count every 4ms (default)
+#define CTRL12_VALUE     (EN_STSL_BIT | TSTSL_FALL_4MS)   // = 0xA0
 
 
 /*
@@ -81,6 +94,14 @@ static const struct gpio_dt_spec motion_en = GPIO_DT_SPEC_GET(USER_NODE, motion_
 static const struct gpio_dt_spec motor_arm = GPIO_DT_SPEC_GET(USER_NODE, motor_arm_gpios);
 static const struct gpio_dt_spec estop_status = GPIO_DT_SPEC_GET(USER_NODE, estop_pin_gpios);
 static const struct gpio_dt_spec arm_status = GPIO_DT_SPEC_GET(USER_NODE, motor_arm_status_gpios);
+
+/* true only after motor_power() + every axis in armed_axes[] enabled OK.
+   safe_trigger() drops it back to false. */
+static volatile bool motors_armed = false;
+
+/* which axes motors_arm() turns on. add &z_axis here when you want Z jogging. */
+static const struct axis *const armed_axes[] = { &x_axis, &y_axis };
+#define NUM_ARMED_AXES (sizeof(armed_axes) / sizeof(armed_axes[0]))
 
 
 static int drv_write_reg(const struct axis *axis, uint8_t addy, uint8_t value) 
@@ -128,8 +149,9 @@ static int drv_configure(const struct axis *axis) {
 
 
     drv_write_reg(axis, DRV_REG_CTRL11, TRQ_DAC_VALUE);    // 1. set the current
-    drv_write_reg(axis, DRV_REG_CTRL10, ISTSL_VALUE);      // holding current (same for now)
+    drv_write_reg(axis, DRV_REG_CTRL10, ISTSL_VALUE);      // holding current (only used in standstill mode)
     drv_write_reg(axis, DRV_REG_CTRL13, CTRL13_VREF_INT);  // 2. turn on the internal reference
+    drv_write_reg(axis, DRV_REG_CTRL12, CTRL12_VALUE);     // 3. STANDSTILL MODE ON (see CTRL12 defines up top)
 
     printk("%s axis is configured \n", axis->name);
     return 0;
@@ -172,6 +194,8 @@ const struct axis z_axis = {
 void safe_trigger(void) {
 
     const struct axis *axes[] = { &x_axis, &y_axis, &z_axis };
+
+    motors_armed = false;   // jogs are refused until motors_arm() succeeds again
 
     // 1. driver outputs off (instant, hardware)
     for (int i = 0; i < 3; i++) {
@@ -301,6 +325,14 @@ int axis_enable(const struct axis *axis) {
         printk("ERROR! %s current readback 0x%02X\n", axis->name, value);
         safe_trigger();
         return -1;
+    printk("set current");
+    }
+
+    drv_read_reg(axis, DRV_REG_CTRL12, &value); // is standstill mode on
+    if (value != CTRL12_VALUE) {
+        printk("ERROR! %s standstill (CTRL12) readback 0x%02X\n", axis->name, value);
+        safe_trigger();
+        return -1;
     }
 
     drv_read_reg(axis, DRV_REG_CTRL13, &value); //is the internal ref on
@@ -351,6 +383,33 @@ int axis_move (const struct axis *axis, int steps, int dir, uint32_t interval_us
 
     return steps;
 };
+
+
+/* power + arm the board, then enable every axis in armed_axes[].
+   used at boot AND by the ARM command after a STOP.
+   any failure -> safe_trigger() already ran -> motors_armed stays false. */
+int motors_arm(void) {
+    motors_armed = false;
+
+    if (motor_power() != 0) {
+        return -1;
+    }
+
+    for (size_t i = 0; i < NUM_ARMED_AXES; i++) {
+        if (axis_enable(armed_axes[i]) != 0) {
+            return -1;
+        }
+        k_msleep(200);   // stagger EN_OUT turn-on so the rails can recover (3.3V sag)
+    }
+
+    motors_armed = true;
+    printk("ALL AXES ARMED\n");
+    return 0;
+}
+
+bool motors_is_armed(void) {
+    return motors_armed;
+}
 
 
 /* ======================= DIAGNOSTIC VERSION ======================= */

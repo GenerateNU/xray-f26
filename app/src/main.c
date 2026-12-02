@@ -109,6 +109,8 @@ int main(void)
             motor z is lowered down and the power is shut down 
     */
 
+    printk("FWE: starting up\n");
+
     gpio_pin_configure_dt(&fw_status_pin, GPIO_OUTPUT_INACTIVE);
     for (int i = 0; i < 3; i++) {          // 3 quick blinks = "I just booted"
         gpio_pin_set_dt(&fw_status_pin, 1);
@@ -172,8 +174,12 @@ int main(void)
     axis_setup(&y_axis);
     axis_setup(&z_axis);
 
-    motor_power();
-    axis_enable(&x_axis);
+    motors_arm();           // power + enable X and Y (see armed_axes[] in motors.c)
+                            // if this fails, the app can retry with ARM
+    k_msleep(200);
+    axis_enable(&y_axis);
+    printf("y axis enabled\n");
+    axis_enable(&z_axis);
     
     jog_serial_init();
 
