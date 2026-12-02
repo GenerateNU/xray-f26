@@ -1,17 +1,18 @@
-#ifndef JOG_COMMANDS_H
-#define JOG_COMMANDS_H
+#ifndef MOTION_COMMANDS_H
+#define MOTION_COMMANDS_H
 
-#include <stdbool.h>        
-#include "motors.h"         
+#include <stdbool.h>
+#include <stdint.h>
 
-#include <zephyr/drivers/gpio.h>
-#include <zephyr/drivers/counter.h>
+/*
+    MOTION COMMANDS: turns the raw text from the app into calls to the motion planner.
+*/
 
+int32_t mm_to_steps(int axis_index, float mm);
+float steps_to_mm(int axis_index, int32_t steps);
 
-
-int  motor_command(const char *line);    // STOP / PAUSE / CANCEL / SCAN / RESUME
+int  control_command(const char *line); // STOP / PAUSE / CANCEL / SCAN / RESUME
 bool is_jog_command(const char *line);  // true if line starts with "JOG "
 int  jog_command(const char *line);     // JOG <axis> <dir> <steps>
-
 
 #endif

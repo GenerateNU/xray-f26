@@ -4,11 +4,12 @@
 #include "xyzmotors/motors.h"
 #include "xyzmotors/motion_planner.h"
 //#include "xyzmotors/stepgen.h"
-#include "xyzmotors/jog_serial.h"
-#include "xyzmotors/jog_commands.h"
+#include "xyzmotors/serial_conn.h"
+#include "xyzmotors/motion_commands.h"
 #include "xyzmotors/diag.h"
 
 #include <stdio.h>
+#include <stdint.h>
 
 // zephyr/device.h is included eventually through kernel.h
 #include <zephyr/drivers/gpio.h>
@@ -66,6 +67,12 @@ int main(void)
     [MOTION COMAMNDS]: BOOTING UP MOTIONS
  */ 
 
+    // step timer FIRST: safe_trigger() calls stepgen_stop(), and any setup
+    // failure below calls safe_trigger()
+    if (motion_planner_init() != 0) {
+        return 0;
+    }
+
     //axis setup
 
     if (axis_setup(&x_axis) != 0) {
@@ -108,33 +115,34 @@ int main(void)
                     ALSO, coordiantes multi-axis scans 
 
 JOG: 
-    simple single axis movement corresponding to the commands given from the app. 
-        */
+    simple single axis movement corresponding to the commands given from the app.
+    */
 
-    if (jog_serial_init() != 0) {
+    if (serial_conn_init() != 0) {
         printk("ERROR! PC serial not ready\n");
         safe_trigger();
         return 0;
     }
 
-    char cmd[JOG_SERIAL_LINE_MAX];
+    char cmd[SERIAL_CONN_LINE_MAX];
 
     while (true) {
         // did the app send us anything?
-        if (jog_serial_get_command(cmd, sizeof(cmd))) {
+        if (serial_conn_get_command(cmd, sizeof(cmd))) {
             int result;
 
             if (is_jog_command(cmd)) {
                 result = jog_command(cmd);      // JOG <axis> <dir> <steps>
             } else {
-                result = motor_command(cmd);    // STOP / PAUSE / CANCEL / ...
+                result = control_command(cmd);  // STOP / PAUSE / CANCEL / SCAN / RESUME (or ERR if unknown)
             }
 
-            jog_serial_reply(result == 0 ? "OK\n" : "ERR\n");
+            serial_conn_reply(result == 0 ? "OK\n" : "ERR\n");
         }
         k_msleep(10);
     }
-        /* 
+
+        /*
             
             <EXIT WHEN> there is a full & complete motion plan for the motors --> MOTION EXECUTOR
                     
@@ -175,13 +183,6 @@ JOG:
 
 
     
-    /* 
-    
-    if (stepgen_init() != 0) {
-        return 0;
-    }
-
-    */
 
 /*
 

@@ -5,7 +5,7 @@
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/spi.h>
 
-//#include "stepgen.h"
+#include "stepgen.h"
 
 /*
     This is for the DM542T timing: 
@@ -173,6 +173,9 @@ void safe_trigger(void) {
 
     const struct axis *axes[] = { &x_axis, &y_axis, &z_axis };
 
+    // 0. stop sending step pulses FIRST (kills the timer ISR)
+    stepgen_stop();
+
     // 1. driver outputs off (instant, hardware)
     for (int i = 0; i < 3; i++) {
         gpio_pin_set_dt(&axes[i]->ena, 0);
@@ -180,7 +183,6 @@ void safe_trigger(void) {
 
     gpio_pin_set_dt(&motion_en, 0);
     gpio_pin_set_dt(&motor_arm, 0);
-    //stepgen_stop(); 
 
     // 3. EN_OUT off inside each driver 
     for (int i = 0; i < 3; i++) {

@@ -12,8 +12,9 @@ target_sources(app PRIVATE
             src/main.c 
             src/xyzmotors/motors.c
             src/xyzmotors/motion_planner.c
-            src/xyzmotors/jog_commands.c
-            src/xyzmotors/jog_serial.c
+            src/xyzmotors/motion_commands.c
+            src/xyzmotors/stepgen.c
+            src/xyzmotors/serial_conn.c
             src/xyzmotors/diag.c)
 
 

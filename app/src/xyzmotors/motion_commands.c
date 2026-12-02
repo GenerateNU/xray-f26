@@ -1,28 +1,26 @@
-#include "jog_commands.h"
+#include "motion_commands.h"
 #include <zephyr/kernel.h>
-// zephyr/device.h is included eventually through kernel.h
-#include <zephyr/drivers/gpio.h>
-#include <zephyr/drivers/counter.h>
 
-#include <stdio.h>      
-#include <string.h>     
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
 
 #include "motors.h"
-//#include "stepgen.h"
+#include "motion_planner.h"
 
 
-
-static const struct axis *axis_from_letter(char c) {
+/* letter from the app --> axis index for the motion planner. -1 = not a real axis */
+static int axis_from_letter(char c) {
     switch (c) {
-        case 'X': return &x_axis;
-        case 'Y': return &y_axis;
-        case 'Z': return &z_axis;
-        default:  return NULL;      // not a real axis
+        case 'X': return AXIS_X;
+        case 'Y': return AXIS_Y;
+        case 'Z': return AXIS_Z;
+        default:  return -1;
     }
 }
 
 
-int motor_command(const char *line) {
+int control_command(const char *line) {
 
     // STOP: exact match?
     if (strcmp(line, "STOP") == 0) { // string compare
@@ -39,15 +37,13 @@ int motor_command(const char *line) {
     */
 
     if (strcmp(line, "PAUSE") == 0) {
-        //stepgen_stop();                    // stop any running move
-        //safetytrigger
+        motion_planner_stop();              // stop any running move (motors stay powered)
         return 0;
     }
 
     if (strcmp(line, "CANCEL") == 0) {
-        //stepgen_stop();                    // stop the move
+        motion_planner_stop();              // stop the move
         // TODO: also clear the scan state, once the scan executor exists
-        //safetytrigger
         return 0;
     }
 
@@ -94,14 +90,24 @@ int jog_command(const char *line) {
         return -1;
     }
 
-    const struct axis *axis = axis_from_letter(axis_letter);
-    if (axis == NULL) {
+    int axis = axis_from_letter(axis_letter);
+    if (axis < 0) {
         printk("ERR BAD_AXIS\n");
         return -1;
     }
 
-    axis_move(axis, steps, dir, 1000);
-    printk("OK JOG\n");
+    // hand it to the motion planner. returns right away, the move runs in the background
+    int ret = motion_planner_jog((enum axis_id)axis, dir, (uint32_t)steps);
+    if (ret == -EBUSY) {
+        printk("ERR BUSY\n");               // already moving, send STOP or wait
+        return -1;
+    }
+    if (ret != 0) {
+        printk("ERR JOG_REJECTED (%d)\n", ret);
+        return -1;
+    }
+
+    printk("OK JOG\n");                     // move STARTED (not finished)
     return 0;
 }
 

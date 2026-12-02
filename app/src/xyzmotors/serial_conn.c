@@ -1,8 +1,9 @@
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/uart.h>
 #include <string.h>
-#include "jog_commands.h"
-#include "jog_serial.h"
+#include <stdint.h>
+#include "motion_commands.h"
+#include "serial_conn.h"
 
 /* adapted from Deven's pcb_pc_communication test */
 
@@ -11,7 +12,7 @@
 
 static const struct device *uart_pc = DEVICE_DT_GET(DT_NODELABEL(cdc_acm_uart0));
 
-static char rx_line[JOG_SERIAL_LINE_MAX];
+static char rx_line[SERIAL_CONN_LINE_MAX];
 static int  rx_len = 0;
 static volatile bool cmd_ready = false;
 
@@ -38,14 +39,14 @@ static void pc_rx_isr(const struct device *dev, void *user_data) {
 }
 
 /* send text back to the app */
-void jog_serial_reply(const char *text) {
+void serial_conn_reply(const char *text) {
     while (*text) {
         uart_poll_out(uart_pc, *text);
         text++;
     }
 }
 
-int jog_serial_init(void) {
+int serial_conn_init(void) {
     if (!device_is_ready(uart_pc)) {
         return -1;
     }
@@ -58,7 +59,7 @@ int jog_serial_init(void) {
    the copy + clear happens with interrupts locked, so the ISR can't
    overwrite rx_line halfway through, and a command that arrives while
    main is busy handling this one is NOT thrown away. */
-bool jog_serial_get_command(char *out, size_t out_len) {
+bool serial_conn_get_command(char *out, size_t out_len) {
     bool got = false;
 
     unsigned int key = irq_lock();

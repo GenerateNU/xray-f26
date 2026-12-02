@@ -1,23 +1,30 @@
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/counter.h>
+#include <stdint.h>
 #include "motors.h"
 #include "stepgen.h"
 
 
 #define TIMER_NODE DT_CHILD(DT_NODELABEL(timers6), counter)
 
+#define STEPGEN_MIN_INTERVAL_US 20
+#define STEPGEN_MAX_INTERVAL_US 65535
+
 
 static const struct device *timer = DEVICE_DT_GET(TIMER_NODE);
 
+// this means that the axis position is: { 0, 1, 2 } = { X, Y, Z }
 static const struct axis *const axes[3] = { &x_axis, &y_axis, &z_axis };
 
 static struct move               curr_move;           // our OWN copy of the move card
 static int                       leader = 0;          // index of the axis with the most steps (alpha wolf)
-static const struct axis *volatile move_axis = NULL;  // which axis is moving (single-axis for now)
-static volatile uint32_t         move_steps = 0;      // total steps (= leader's steps)
-static volatile uint32_t         steps_done = 0;      // steps so far
+static volatile uint32_t         leader_steps = 0;      // total steps (= leader's steps)
+static volatile uint32_t         beats_done = 0;      // steps so far
 static volatile bool             move_busy  = false;  // are we moving rn?
+static uint32_t                  jar[3];
+static volatile int32_t          pos[3] = {0, 0, 0}; // current position in microsteps (for each axis)
+
 
 static void timer_isr(const struct device *dev, void *user_data) {
 
@@ -25,19 +32,36 @@ static void timer_isr(const struct device *dev, void *user_data) {
         return;
     }
 
-    // 1. one step pulse (DRV8462 needs >= 1 us high)
-    gpio_pin_set_dt(&move_axis->step, 1);
-    k_busy_wait(2);
-    gpio_pin_set_dt(&move_axis->step, 0);
+    bool stepgen[3] = { false, false, false }; // which lucky winner would be stepping on this beat?
 
-    // 2. count em steps
-    steps_done += 1;
-
-    // 3. done?
-    if (steps_done >= move_steps) {
-        counter_stop(timer);        // beat no more
-        move_busy = false;          // hey main, we done
+    // 1. Brehenham impl: pull STEP high 
+    for (int i = 0; i < 3; i++) {
+        jar[i] += curr_move.steps[i];
+        if (jar[i] >= leader_steps) {
+            jar[i] -= leader_steps;
+            stepgen[i] = true;
+            pos[i] += curr_move.dir[i] ? 1 : -1;
+            gpio_pin_set_dt(&axes[i]->step, 1);
+        }
     }
+
+    k_busy_wait(2); // hold them high
+
+    // pull STEP LOW.
+    for (int i = 0; i < 3; i++) {
+        if (stepgen[i]) {
+            gpio_pin_set_dt(&axes[i]->step, 0);
+        }
+    }
+
+    // beauty and the beat
+    // count the beats and see if we are done
+    beats_done += 1;
+    if (beats_done >= leader_steps) {
+        counter_stop(timer);            // no more beats
+        move_busy = false;              // move. stop. done.
+    }
+
 }
 
 int stepgen_init(void) {
@@ -54,7 +78,13 @@ int stepgen_start(const struct move *move) {
         return -1;                  // already moving
     }
 
-    curr_move = *move;              // copy the card into stepgen's own memory
+    // interval 0 = timer fires nonstop = ISR storm = MCU locked up.
+    // TIM6 is 16-bit @ 1 MHz, so anything over 65535 us wraps around.
+    if (move->interval_us < STEPGEN_MIN_INTERVAL_US || move->interval_us > STEPGEN_MAX_INTERVAL_US) {
+        return -1;
+    }
+
+    curr_move = *move;             // copy the card into stepgen's own memory
 
     // this is where we decide the alpha of our pack
     leader = 0;
@@ -70,12 +100,12 @@ int stepgen_start(const struct move *move) {
     }
 
     // reset for this move
-    steps_done = 0;
-    move_steps = curr_move.steps[leader];
+    for(int i = 0; i < 3; i++) {
+        jar[i] = 0;
+    }
+    beats_done = 0;
+    leader_steps = curr_move.steps[leader];
 
-    // alpha lead us (single-axis for now; Bresenham multi-axis comes next)
-    // single axis for now, will incorpate the mulit-axis later.
-    move_axis = axes[leader];
 
     // where should we head to: set all 3 DIR pins, then wait once
     for (int i = 0; i < 3; i++) {
@@ -107,4 +137,15 @@ bool stepgen_busy(void) {
 void stepgen_stop(void) {
     counter_stop(timer);            // no more beats
     move_busy = false;              // not moving anymore
+}
+
+// get dat position!
+int32_t step_gen_get_pos(int axis_position) {
+    return pos[axis_position];
+}
+
+// set dat position!
+// just for ref: if its like step_gen_set_pos(2, 0) it would be z axis @ home
+void step_gen_set_pos(int axis_position, int32_t new_pos) {
+    pos[axis_position] = new_pos;
 }
