@@ -64,14 +64,31 @@ int main(void)
 
     [MOTION COMAMNDS]: BOOTING UP MOTIONS
  */ 
-    axis_setup(&x_axis);
-    axis_setup(&y_axis);
-    axis_setup(&z_axis);
 
-    motor_power();
-    axis_enable(&x_axis);
-    axis_enable(&y_axis);
-    axis_enable(&z_axis);
+    //axis setup
+
+    if (axis_setup(&x_axis) != 0) {
+        return 0;
+    }
+    if (axis_setup(&y_axis) != 0) {
+        return 0;
+    }
+    if (axis_setup(&z_axis) != 0) {
+        return 0;
+    }
+    //motor power
+    if (motor_power() != 0) return 0;  
+
+    //axis enable
+    if (axis_enable(&x_axis) != 0) {
+        return 0;
+    }
+    if (axis_enable(&y_axis) != 0) {
+        return 0;
+    }
+    if (axis_enable(&z_axis) != 0) {
+        return 0;
+    }
 
     /*
                 SCAN: 
