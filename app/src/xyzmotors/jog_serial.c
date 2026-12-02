@@ -1,5 +1,6 @@
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/uart.h>
+#include <string.h>
 #include "jog_commands.h"
 #include "jog_serial.h"
 
@@ -10,7 +11,7 @@
 
 static const struct device *uart_pc = DEVICE_DT_GET(DT_NODELABEL(cdc_acm_uart0));
 
-static char rx_line[32];
+static char rx_line[JOG_SERIAL_LINE_MAX];
 static int  rx_len = 0;
 static volatile bool cmd_ready = false;
 
@@ -37,7 +38,7 @@ static void pc_rx_isr(const struct device *dev, void *user_data) {
 }
 
 /* send text back to the app */
-static void reply(const char *text) {
+void jog_serial_reply(const char *text) {
     while (*text) {
         uart_poll_out(uart_pc, *text);
         text++;
@@ -53,10 +54,21 @@ int jog_serial_init(void) {
     return 0;
 }
 
-void jog_serial_poll(void) {
+/* if a command arrived, copy it into out and return true.
+   the copy + clear happens with interrupts locked, so the ISR can't
+   overwrite rx_line halfway through, and a command that arrives while
+   main is busy handling this one is NOT thrown away. */
+bool jog_serial_get_command(char *out, size_t out_len) {
+    bool got = false;
+
+    unsigned int key = irq_lock();
     if (cmd_ready) {
-        int result = motor_command(rx_line);
-        reply(result == 0 ? "OK\n" : "ERR\n");
-        cmd_ready = false;                     
+        strncpy(out, rx_line, out_len - 1);
+        out[out_len - 1] = '\0';
+        cmd_ready = false;          // clear BEFORE we process, not after
+        got = true;
     }
+    irq_unlock(key);
+
+    return got;
 }

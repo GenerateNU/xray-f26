@@ -9,8 +9,13 @@
 
 
 
-int jog_serial_init(void);
-void jog_serial_poll(void);
+#include <stddef.h>
+
+#define JOG_SERIAL_LINE_MAX 32
+
+int  jog_serial_init(void);
+bool jog_serial_get_command(char *out, size_t out_len);   // true = new command copied into out
+void jog_serial_reply(const char *text);
 
 
 

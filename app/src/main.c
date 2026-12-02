@@ -5,6 +5,7 @@
 #include "xyzmotors/motion_planner.h"
 //#include "xyzmotors/stepgen.h"
 #include "xyzmotors/jog_serial.h"
+#include "xyzmotors/jog_commands.h"
 #include "xyzmotors/diag.h"
 
 #include <stdio.h>
@@ -110,10 +111,27 @@ JOG:
     simple single axis movement corresponding to the commands given from the app. 
         */
 
-    jog_serial_init();
+    if (jog_serial_init() != 0) {
+        printk("ERROR! PC serial not ready\n");
+        safe_trigger();
+        return 0;
+    }
+
+    char cmd[JOG_SERIAL_LINE_MAX];
 
     while (true) {
-        jog_serial_poll();      // handle a command from the app, if one arrived
+        // did the app send us anything?
+        if (jog_serial_get_command(cmd, sizeof(cmd))) {
+            int result;
+
+            if (is_jog_command(cmd)) {
+                result = jog_command(cmd);      // JOG <axis> <dir> <steps>
+            } else {
+                result = motor_command(cmd);    // STOP / PAUSE / CANCEL / ...
+            }
+
+            jog_serial_reply(result == 0 ? "OK\n" : "ERR\n");
+        }
         k_msleep(10);
     }
         /* 

@@ -9,7 +9,9 @@
 
 
 
-int motor_command(const char *line);
+int  motor_command(const char *line);    // STOP / PAUSE / CANCEL / SCAN / RESUME
+bool is_jog_command(const char *line);  // true if line starts with "JOG "
+int  jog_command(const char *line);     // JOG <axis> <dir> <steps>
 
 
 #endif

@@ -65,31 +65,44 @@ int motor_command(const char *line) {
         return 0;
     }
 
+    printk("ERR UNKNOWN_CMD\n");
+    return -1;
+}
+
+
+/* is this line a JOG command? ("JOG " + args) */
+bool is_jog_command(const char *line) {
+    return strncmp(line, "JOG ", 4) == 0;
+}
+
+
+/* JOG <axis> <dir> <steps>   e.g. "JOG X 1 400" */
+int jog_command(const char *line) {
+
     // JOG: try to read the 3 parts out of the line
     char axis_letter;
     int  dir;
     int  steps;
 
-    if (sscanf(line, "JOG %c %d %d", &axis_letter, &dir, &steps) == 3) { //pulls values out of the string and puts them into the variables
-
-        if ((dir != 0 && dir != 1) || steps <= 0) {
-            printk("ERR BAD_ARGS\n");
-            return -1;
-        }
-
-        const struct axis *axis = axis_from_letter(axis_letter);
-        if (axis == NULL) {
-            printk("ERR BAD_AXIS\n");
-            return -1;
-        }
-
-        axis_move(axis, steps, dir, 1000);    
-        printk("OK JOG\n");
-        return 0;
+    if (sscanf(line, "JOG %c %d %d", &axis_letter, &dir, &steps) != 3) { //pulls values out of the string and puts them into the variables
+        printk("ERR BAD_JOG_FORMAT\n");
+        return -1;
     }
 
-    printk("ERR UNKNOWN_CMD\n");
-    return -1;
+    if ((dir != 0 && dir != 1) || steps <= 0) {
+        printk("ERR BAD_ARGS\n");
+        return -1;
+    }
+
+    const struct axis *axis = axis_from_letter(axis_letter);
+    if (axis == NULL) {
+        printk("ERR BAD_AXIS\n");
+        return -1;
+    }
+
+    axis_move(axis, steps, dir, 1000);
+    printk("OK JOG\n");
+    return 0;
 }
 
 
