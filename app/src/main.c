@@ -20,8 +20,17 @@ static const struct gpio_dt_spec fw_status_pin = GPIO_DT_SPEC_GET(USER_NODE, fwe
 
 int main(void)
 {
-    /*
 
+    gpio_pin_configure_dt(&fw_status_pin, GPIO_OUTPUT_INACTIVE);
+    for (int i = 0; i < 3; i++) {          // 3 quick blinks = "I just booted"
+        gpio_pin_set_dt(&fw_status_pin, 1);
+        k_msleep(100);
+        gpio_pin_set_dt(&fw_status_pin, 0);
+        k_msleep(100);
+    }
+    k_msleep(1000);
+
+/*
     ISRs: 
         ISRs will be active thorughout the code and will be alive in any part of the states. 
         used for: limit switches, e-stop, and nfault handling 
@@ -53,7 +62,18 @@ int main(void)
 
             <EXIT WHEN> all messages are turned into a structured format --> MOTION COMMANDS
 
-            [MOTION COMAMNDS] 
+    [MOTION COMAMNDS]
+ */ 
+    axis_setup(&x_axis);
+    axis_setup(&y_axis);
+    axis_setup(&z_axis);
+
+    motor_power();
+    axis_enable(&x_axis);
+    axis_enable(&y_axis);
+    axis_enable(&z_axis);
+
+    /*
                 SCAN: 
                     turns the structured command into target positions (mm -> steps).
                     
@@ -69,8 +89,17 @@ int main(void)
                     FOR MULTIPLE FACES SCAN: calculates the order of the faces that needs to be scanned. 
                     ALSO, coordiantes multi-axis scans 
 
-                JOG: 
-                    simple single axis movement corresponding to the commands given from the app. 
+JOG: 
+    simple single axis movement corresponding to the commands given from the app. 
+        */
+
+    jog_serial_init();
+
+    while (true) {
+        jog_serial_poll();      // handle a command from the app, if one arrived
+        k_msleep(10);
+    }
+        /* 
             
             <EXIT WHEN> there is a full & complete motion plan for the motors --> MOTION EXECUTOR
                     
@@ -109,14 +138,7 @@ int main(void)
             motor z is lowered down and the power is shut down 
     */
 
-    gpio_pin_configure_dt(&fw_status_pin, GPIO_OUTPUT_INACTIVE);
-    for (int i = 0; i < 3; i++) {          // 3 quick blinks = "I just booted"
-        gpio_pin_set_dt(&fw_status_pin, 1);
-        k_msleep(100);
-        gpio_pin_set_dt(&fw_status_pin, 0);
-        k_msleep(100);
-    }
-    k_msleep(1000);
+
     
     /* 
     
@@ -166,19 +188,6 @@ int main(void)
 
 */
 
-    diag_print_reset_cause();    // DIAG: why did we last reboot?
-
-    axis_setup(&x_axis);
-    axis_setup(&y_axis);
-    axis_setup(&z_axis);
-
-    motor_power();
-    axis_enable(&x_axis);
+   
     
-    jog_serial_init();
-
-    while (true) {
-        jog_serial_poll();      // handle a command from the app, if one arrived
-        k_msleep(10);
-    }
 }

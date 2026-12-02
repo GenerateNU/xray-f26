@@ -40,17 +40,28 @@ int motor_command(const char *line) {
 
     if (strcmp(line, "PAUSE") == 0) {
         //stepgen_stop();                    // stop any running move
+        //safetytrigger
         return 0;
     }
 
     if (strcmp(line, "CANCEL") == 0) {
         //stepgen_stop();                    // stop the move
         // TODO: also clear the scan state, once the scan executor exists
+        //safetytrigger
+        return 0;
+    }
+
+    if (strcmp(line, "SCAN") == 0){
+        //we need more commands/sepcificiations for this, but 
+        // feed it into the motion planner
         return 0;
     }
 
     if (strcmp(line, "RESUME") == 0) {
         // TODO: continue the scan, once the scan executor exists
+        //check if the status of the motors (estop released/)
+        // turn on the motor movement
+    
         return 0;
     }
 
