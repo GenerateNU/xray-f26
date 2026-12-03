@@ -4,6 +4,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "motors.h"
+#include "stepgen.h"
+#include "raster.h"
+
 /*
     MOTION PLANNER: sits between the commands and stepgen.
 
@@ -15,12 +19,17 @@
     so the safety checks live in ONE place.
 */
 
-/* index order MUST match the axes[] array in stepgen.c */
-enum axis_id {
-    AXIS_X = 0,
-    AXIS_Y = 1,
-    AXIS_Z = 2,
-    AXIS_COUNT
+
+struct face{
+    enum axis_id sweep_axis;
+    enum axis_id step_axis;
+    int32_t sweep_steps;
+    int32_t row_spacing;
+    int32_t rows;  
+    int start_dir;
+    int step_dir;
+    uint32_t sweep_interval_us;
+    uint32_t step_interval_us;
 };
 
 /* jog limits */
@@ -35,5 +44,6 @@ int  motion_planner_jog(enum axis_id axis, int dir, uint32_t steps);
 
 bool motion_planner_busy(void);
 void motion_planner_stop(void);
+int raster_build(const struct face *f, struct move *out, int max_moves);
 
 #endif

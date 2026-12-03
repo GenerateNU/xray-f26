@@ -4,14 +4,7 @@
 #include "motion_planner.h"
 #include "stepgen.h"
 #include "motors.h"
-
-#define FULL_STEPS_PER_REV  200          // 1.8° motor
-#define MICROSTEPS          4            // 1/4 microstepping
-#define PI_F                3.14159265f
-
-#define XY_PINION_MM        20.0f        
-#define Z_PINION_MM         25.4f        
-#define Z_GEAR_RATIO        30.0f        
+#include "raster.h"
 
 int motion_planner_init(void) {
     return stepgen_init();

@@ -15,7 +15,8 @@ target_sources(app PRIVATE
             src/xyzmotors/motion_commands.c
             src/xyzmotors/stepgen.c
             src/xyzmotors/serial_conn.c
-            src/xyzmotors/diag.c)
+            src/xyzmotors/diag.c
+            src/xyzmotors/raster.c)
 
 
 target_link_directories(app PRIVATE src/xyzmotors)

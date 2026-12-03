@@ -3,6 +3,8 @@
 
 #include "xyzmotors/motors.h"
 #include "xyzmotors/motion_planner.h"
+#include "xyzmotors/serial_conn.h"
+#include "xyzmotors/raster.h"
 //#include "xyzmotors/stepgen.h"
 #include "xyzmotors/serial_conn.h"
 #include "xyzmotors/motion_commands.h"
