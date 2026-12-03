@@ -43,16 +43,16 @@ Z AXIS
 
 //TRQ_DAC_VALUE for Z: 0xC9
 
-// TRQ_DAC_VALUE FOR X: 0xB4, 0x80, 0x20
+// TRQ_DAC_VALUE FOR X: 0xB4, 0x80, 0x20, 0x35
 
 */
 // VREF / current
 #define DRV_REG_CTRL11   0x0E   // TRQ_DAC: the current dial (0-255)
 #define DRV_REG_CTRL13   0x10   // VREF_INT_EN lives in bit 1
-#define TRQ_DAC_VALUE    0x35
+#define TRQ_DAC_VALUE    0x18
 //#define TRQ_DAC_VALUE    0x97 
 #define DRV_REG_CTRL10   0x0D   // ISTSL: holding current
-#define ISTSL_VALUE      TRQ_DAC_VALUE   // same as moving current (for now)
+#define ISTSL_VALUE      ((TRQ_DAC_VALUE * 3) / 4)   // same as moving current (for now)
 #define CTRL13_VREF_INT  0x12   // internal 3.3V reference on (bit 1), rest at default
 
 /* ===== SOFT START (delete this block to undo) =====
