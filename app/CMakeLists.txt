@@ -8,9 +8,18 @@ find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(firepod)
 
 # app is a predesignated target that zephyr uses
-target_sources(app PRIVATE src/main.c src/motors.c)
+target_sources(app PRIVATE 
+            src/main.c 
+            src/xyzmotors/motors.c
+            src/xyzmotors/motion_planner.c
+            src/xyzmotors/motion_commands.c
+            src/xyzmotors/stepgen.c
+            src/xyzmotors/serial_conn.c
+            src/xyzmotors/diag.c
+            src/xyzmotors/raster.c)
 
 
+target_link_directories(app PRIVATE src/xyzmotors)
 #[[
 Example from my capstone project:
 cmake_minimum_required(VERSION 3.22)

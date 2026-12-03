@@ -5,6 +5,7 @@
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/spi.h>
 
+#include "stepgen.h"
 
 /*
     This is for the DM542T timing: 
@@ -34,17 +35,21 @@
 Z AXIS 
 #define DRV_REG_CTRL11   0x0E   // TRQ_DAC: the current dial (0-255)
 #define DRV_REG_CTRL13   0x10   // VREF_INT_EN lives in bit 1
-#define TRQ_DAC_VALUE    0xC9 
+#define TRQ_DAC_VALUE    0xC9  
 #define DRV_REG_CTRL10   0x0D   // ISTSL: holding current
 #define ISTSL_VALUE      TRQ_DAC_VALUE   // same as moving current (for now)
 #define CTRL13_VREF_INT  0x12   // internal 3.3V reference on (bit 1), rest at default
 
 
+//TRQ_DAC_VALUE for Z: 0xC9
+
+// TRQ_DAC_VALUE FOR X: 0xB4, 0x80, 0x20
+
 */
 // VREF / current
 #define DRV_REG_CTRL11   0x0E   // TRQ_DAC: the current dial (0-255)
 #define DRV_REG_CTRL13   0x10   // VREF_INT_EN lives in bit 1
-#define TRQ_DAC_VALUE    0xC9 
+#define TRQ_DAC_VALUE    0x20
 //#define TRQ_DAC_VALUE    0x97 
 #define DRV_REG_CTRL10   0x0D   // ISTSL: holding current
 #define ISTSL_VALUE      TRQ_DAC_VALUE   // same as moving current (for now)
@@ -164,9 +169,13 @@ const struct axis z_axis = {
     .spi = SPI_DT_SPEC_GET(DT_NODELABEL(driver_z), DRI_SPI_SET),
 };
 
+
 void safe_trigger(void) {
 
     const struct axis *axes[] = { &x_axis, &y_axis, &z_axis };
+
+    // 0. stop sending step pulses FIRST (kills the timer ISR)
+    stepgen_stop();
 
     // 1. driver outputs off (instant, hardware)
     for (int i = 0; i < 3; i++) {
@@ -259,6 +268,22 @@ int motor_power(void) {
     return 0;
 }
 
+/* runs the instant limit for motor goes HIGH: stop motor on that axis */
+static void motor_limit_isr(const struct axis *axis)
+{
+    gpio_pin_set_dt(&axis->ena, 0);   // R1 ENABLE (PC3) LOW = R1 driver disabled
+    motor_limit_hit = true;
+}
+
+/* hook a limit switch up to its interrupt function */
+static void setup_limit(const struct axis *axis, struct gpio_callback *cb,
+                        gpio_callback_handler_t isr)
+{
+    gpio_pin_interrupt_configure_dt(&axis->limit, GPIO_INT_EDGE_TO_ACTIVE);  // fire on LOW -> HIGH
+    gpio_init_callback(cb, isr, BIT(axis->limit.pin));
+    gpio_add_callback(axis->limit.port, cb);
+}
+
 
 int axis_enable(const struct axis *axis) {
     gpio_pin_set_dt(&axis->sleep, 1); //WAKE UPPP
@@ -345,3 +370,77 @@ int axis_move (const struct axis *axis, int steps, int dir, uint32_t interval_us
 
     return steps;
 };
+
+
+/* ======================= DIAGNOSTIC VERSION ======================= */
+/* blink code: N blinks on the status LED = about to do step N.
+   if the board reboots, count the blinks you saw last. */
+static const struct gpio_dt_spec diag_led = GPIO_DT_SPEC_GET(USER_NODE, fwe_status_led_gpios);
+
+static void diag_step(int n, const char *what)
+{
+    printk("[diag] step %d: %s\n", n, what);
+    for (int i = 0; i < n; i++) {
+        gpio_pin_set_dt(&diag_led, 1);
+        k_msleep(150);
+        gpio_pin_set_dt(&diag_led, 0);
+        k_msleep(150);
+    }
+    k_msleep(1500);   /* gap so you can tell codes apart */
+}
+
+static void diag_dump_faults(const struct axis *axis)
+{
+    uint8_t f = 0, d1 = 0, d2 = 0;
+    drv_read_reg(axis, 0x00, &f);   /* FAULT */
+    drv_read_reg(axis, 0x01, &d1);  /* DIAG1: per-FET overcurrent */
+    drv_read_reg(axis, 0x02, &d2);  /* DIAG2: UVLO / OTW / OTSD / stall / OL */
+    printk("[diag]   %s FAULT=0x%02X DIAG1=0x%02X DIAG2=0x%02X nFAULT pin=%s\n",
+           axis->name, f, d1, d2,
+           gpio_pin_get_dt(&axis->nfault) ? "FAULT" : "ok");
+}
+
+int axis_enable_debug(const struct axis *axis)
+{
+    uint8_t value;
+
+    diag_step(1, "nSLEEP high (wake driver)");
+    gpio_pin_set_dt(&axis->sleep, 1);
+    k_msleep(2);
+    diag_dump_faults(axis);
+
+    diag_step(2, "SPI config (microstep, TRQ_DAC, ISTSL, VREF)");
+    if (drv_configure(axis) != 0) {
+        printk("[diag] drv_configure failed\n");
+        return -1;
+    }
+    diag_dump_faults(axis);
+
+    diag_step(3, "ENA pin high");
+    gpio_pin_set_dt(&axis->ena, 1);
+    k_msleep(100);
+    diag_dump_faults(axis);
+
+    diag_step(4, "EN_OUT on (H-bridge drives coil current)");
+    drv_write_reg(axis, DRV_REG_CTRL1, CTRL1_DEFAULT | EN_OUT_BIT);
+    k_msleep(500);
+    diag_dump_faults(axis);
+
+    diag_step(5, "register readback");
+    drv_read_reg(axis, DRV_REG_CTRL1, &value);
+    printk("[diag]   CTRL1=0x%02X (want 0x%02X)\n", value, CTRL1_DEFAULT | EN_OUT_BIT);
+    drv_read_reg(axis, DRV_REG_CTRL2, &value);
+    printk("[diag]   CTRL2=0x%02X (want 0x%02X)\n", value, MICROSTEP_1_4);
+    drv_read_reg(axis, DRV_REG_CTRL11, &value);
+    printk("[diag]   CTRL11=0x%02X (want 0x%02X)\n", value, TRQ_DAC_VALUE);
+    drv_read_reg(axis, DRV_REG_CTRL13, &value);
+    printk("[diag]   CTRL13=0x%02X (want 0x%02X)\n", value, CTRL13_VREF_INT);
+
+    printk("[diag] %s axis survived enable. holding 10s...\n", axis->name);
+    for (int i = 0; i < 10; i++) {
+        k_msleep(1000);
+        diag_dump_faults(axis);
+    }
+    printk("[diag] done, no reset\n");
+    return 0;
+}
