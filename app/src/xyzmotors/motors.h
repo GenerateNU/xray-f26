@@ -28,7 +28,7 @@ int motor_power(void);
 
 int axis_enable(const struct axis *axis);
 
-int axis_torque_full(const struct axis *axis);   // SOFT START: delete to undo
+// int axis_torque_full(const struct axis *axis);   // SOFT START (commented out)
 
 int axis_move(const struct axis *axis, int steps, int dir, uint32_t step_interval_us);
 

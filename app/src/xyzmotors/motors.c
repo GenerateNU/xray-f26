@@ -43,22 +43,22 @@ Z AXIS
 
 //TRQ_DAC_VALUE for Z: 0xC9
 
-// TRQ_DAC_VALUE FOR X: 0xB4, 0x80, 0x20, 0x35
+// TRQ_DAC_VALUE FOR X: 0xB4, 0x80, 0x20
 
 */
 // VREF / current
 #define DRV_REG_CTRL11   0x0E   // TRQ_DAC: the current dial (0-255)
 #define DRV_REG_CTRL13   0x10   // VREF_INT_EN lives in bit 1
-#define TRQ_DAC_VALUE    0x18
+#define TRQ_DAC_VALUE    0x35
 //#define TRQ_DAC_VALUE    0x97 
 #define DRV_REG_CTRL10   0x0D   // ISTSL: holding current
-#define ISTSL_VALUE      ((TRQ_DAC_VALUE * 3) / 4)   // same as moving current (for now)
+#define ISTSL_VALUE      TRQ_DAC_VALUE   // same as moving current (for now)
 #define CTRL13_VREF_INT  0x12   // internal 3.3V reference on (bit 1), rest at default
 
-/* ===== SOFT START (delete this block to undo) =====
-   boot at a low current, then main.c calls axis_torque_full() later to go up to TRQ_DAC_VALUE */
+/* ===== SOFT START (commented out) =====
+   boot at a low current, then main.c calls axis_torque_full() later to go up to TRQ_DAC_VALUE
 #define TRQ_DAC_START    0x20
-/* ===== END SOFT START ===== */
+===== END SOFT START ===== */
 
 
 /*
@@ -132,8 +132,8 @@ static int drv_configure(const struct axis *axis) {
     }
 
 
-    // drv_write_reg(axis, DRV_REG_CTRL11, TRQ_DAC_VALUE);    // 1. set the current   <-- SOFT START: original, uncomment + delete line below to undo
-    drv_write_reg(axis, DRV_REG_CTRL11, TRQ_DAC_START);    // SOFT START: 1. set the current (low for now)
+    drv_write_reg(axis, DRV_REG_CTRL11, TRQ_DAC_VALUE);    // 1. set the current
+    // drv_write_reg(axis, DRV_REG_CTRL11, TRQ_DAC_START);    // SOFT START: 1. set the current (low for now)
     drv_write_reg(axis, DRV_REG_CTRL10, ISTSL_VALUE);      // holding current (same for now)
     drv_write_reg(axis, DRV_REG_CTRL13, CTRL13_VREF_INT);  // 2. turn on the internal reference
 
@@ -303,8 +303,8 @@ int axis_enable(const struct axis *axis) {
     }
 
     drv_read_reg(axis, DRV_REG_CTRL11, &value); // current setting
-    // if (value != TRQ_DAC_VALUE) {   <-- SOFT START: original, uncomment + delete line below to undo
-    if (value != TRQ_DAC_START) {      // SOFT START: check for the low boot current
+    if (value != TRQ_DAC_VALUE) {
+    // if (value != TRQ_DAC_START) {      // SOFT START: check for the low boot current
         printk("ERROR! %s current readback 0x%02X\n", axis->name, value);
         safe_trigger();
         return -1;
@@ -329,8 +329,8 @@ int axis_enable(const struct axis *axis) {
     return 0;
 };
 
-/* ===== SOFT START (delete this function to undo) =====
-   bump the current from TRQ_DAC_START up to the real TRQ_DAC_VALUE */
+/* ===== SOFT START (commented out) =====
+   bump the current from TRQ_DAC_START up to the real TRQ_DAC_VALUE
 int axis_torque_full(const struct axis *axis) {
     uint8_t value;
 
@@ -345,7 +345,7 @@ int axis_torque_full(const struct axis *axis) {
     printk("%s axis current 0x%02X -> 0x%02X\n", axis->name, TRQ_DAC_START, TRQ_DAC_VALUE);
     return 0;
 }
-/* ===== END SOFT START ===== */
+===== END SOFT START ===== */
 
 //MOVE THE AXIS 
 
