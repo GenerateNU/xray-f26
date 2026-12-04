@@ -16,7 +16,7 @@
 #define STX 0x02
 #define ETX 0x03
 /// ask about this and overlays
-static const struct device *uart_feather = DEVICE_DT_GET(DT_NODELABEL(usart1));
+static const struct device *uart_feather = DEVICE_DT_GET(DT_NODELABEL(usart3));
 
 //single buffer for now
 RING_BUF_DECLARE(buf_feather_data, 128);
@@ -30,7 +30,7 @@ volatile bool RESCAN = false; // need to figure out how the app can change this 
 void feather_rx_uart_cb(const struct device *dev, void *user_data) {
     uint8_t buf[20];
     int num_bytes;
-    
+
     uart_irq_update(dev);
 
     // keep putting into buffer, give semaphore
@@ -56,7 +56,7 @@ int parse_packet(uint8_t frame[]) {
 
     printk("%d\n", radiation);
     
-    send_can_msg(RAD_ID, radiation);
+    //send_can_msg(RAD_ID, radiation);
 
     /* double buffer
     if (ring_buf_space_get(&bufA) == 0) {
@@ -101,8 +101,6 @@ void buf_reader(void *p1, void *p2, void *p3) {
         }
     }
 }
-
-K_THREAD_DEFINE(reader, 1024, buf_reader, NULL, NULL, NULL, 5, 0, 0);
 
 int feather_serial_isr_init(void) {
     // setup

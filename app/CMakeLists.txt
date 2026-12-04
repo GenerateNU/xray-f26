@@ -8,8 +8,8 @@ find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(firepod)
 
 # app is a predesignated target that zephyr uses
-target_sources(app PRIVATE src/main.c)
-
+target_sources(app PRIVATE src/main.c src/feather_to_motor.c)
+#target_sources(app PRIVATE src/main_main.c src/main_to_app.c src/main_pcb_can.c)
 
 #[[
 Example from my capstone project:

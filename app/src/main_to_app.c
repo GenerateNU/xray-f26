@@ -13,13 +13,14 @@
 #define ACK 0x06
 #define NAK 0x15
 
-RING_BUF_DECLARE(buf_pc, 20);
-K_SEM_DEFINE(pc_send_sem, 0, 1);
-
 typedef struct {
     int len;
     uint8_t frame[10];
 } tx_frame;
+
+RING_BUF_DECLARE(buf_pc, 20);
+K_MSGQ_DEFINE(pc_tx_q, sizeof(tx_frame), 10, 4);
+K_SEM_DEFINE(pc_send_sem, 0, 1);
 
 typedef enum {
     IDLE,
@@ -29,9 +30,7 @@ typedef enum {
 
 volatile pc_mcu_communication_t pc_mcu_communication_state = IDLE;
 
-K_MSGQ_DEFINE(pc_tx_q, sizeof(tx_frame), 8, 1);
-
-static const struct device *uart_pc = DEVICE_DT_GET(DT_NODELABEL(usart2)); // will change
+static const struct device *uart_pc = DEVICE_DT_GET(DT_NODELABEL(cdc_acm_uart0));
 
 // callback for when data arrives on the rx line
 void pc_rx_uart_cb(const struct device *dev, void *user_data) {
@@ -46,22 +45,6 @@ void pc_rx_uart_cb(const struct device *dev, void *user_data) {
         if (num_bytes > 0) {
             ring_buf_put(&buf_pc, buf, num_bytes);
             k_sem_give(&pc_send_sem);
-        }
-    }
-}
-
-// mcu response during idle state
-int pc_rx_wake_response() {
-    uint8_t buf[1];
-
-    // take semaphore and send "ACK" when "@" is recieved.
-    while (1) {
-        k_sem_take(&pc_send_sem, K_FOREVER);
-        ring_buf_get(&buf_pc, buf, sizeof(buf));
-
-        if (buf[0] == '@') {
-            add_pc_tx_msg(ACK, 1);
-            return 0;
         }
     }
 }
@@ -83,10 +66,10 @@ int pc_rx_buf_parser() {
     if (n > 1) {
         for (int i = 0; i < n; i++) {
             if (buf[i] == STX) {
-                startFound = true;
-                packet[packetLen] = buf[i];
-                packetLen++;
-                continue;
+	            startFound = true;
+	            packetLen = 0;
+	            packet[packetLen++] = buf[i];
+	            continue;
             }
 
             if (startFound && (packetLen < 4)) {
@@ -143,7 +126,7 @@ void switch_pc_mcu_communication_state(pc_mcu_communication_t state) {
 int send_scan_data_to_pc() {
     // position, face, timestamp (ill get it from the pc), value
     uint8_t packet[20];
-    int packet_len;
+    int packet_len = 0;
     
     /*
         packet[0] = STX
@@ -161,24 +144,48 @@ int send_scan_data_to_pc() {
     */
     
     uint8_t rad;
-    rad = k_msgq_get(&pc_tx_q, &rad, K_FOREVER);
+    k_msgq_get(&rad_q, &rad, K_FOREVER);
 
+    /*
     if (rad >= threshold && !RESCAN) {
         // activate interupt.
         // irq_enable(IRQ_Radiation);
         RESCAN = true;
     }
+    */
 
     packet[0] = STX;
+    packet_len++;
     packet[1] = rad;
-    packet[3] = ETX;
-
+    packet_len++;
+    packet[2] = ETX;
+    packet_len++;
+    
     return add_pc_tx_msg(packet, packet_len);
 }
 
+/*
+int pc_rx_wake_response() {
+    uint8_t buf[1];
+
+    // take semaphore and send "ACK" when "@" is recieved.
+    while (1) {
+        k_sem_take(&pc_send_sem, K_FOREVER);
+        ring_buf_get(&buf_pc, buf, sizeof(buf));
+
+        if (buf[0] == '@') {
+            add_pc_tx_msg(ACK, 1);
+            return 0;
+        }
+    }
+}
+*/
+// mcu response during idle state
+
 void pc_mcu_communication_thread() {
     while (true) {
-        switch (pc_mcu_communication_state) {
+        /*
+            switch (pc_mcu_communication_state) {
             case IDLE:
                 if (pc_rx_wake_response() == 0) {
                     switch_pc_mcu_communication_state(GET_SCAN_DATA);
@@ -191,15 +198,15 @@ void pc_mcu_communication_thread() {
                 break;
             case SEND_SCAN_DATA:
                 send_scan_data_to_pc();
-                /*
                     if (END_OF_SCAN) {
                         switch_pc_mcu_communication_state(IDLE);
                     }
-                */
                 break;
             default:
                 break;
         }
+        */
+       send_scan_data_to_pc();
     }
 }
 
@@ -215,3 +222,5 @@ int pc_serial_isr_init() {
 
     return 0;
 }
+
+

@@ -86,16 +86,17 @@ bool parseFrame(const Frame& f, int* result) {
 }
 
 void sendPacket(int payload) {
-  Serial.write("sending Frame\n");
   Serial1.write(STX);
   Serial1.write(payload);
   Serial1.write((uint8_t) (payload + STX));
   Serial1.write(ETX);
+  Serial.write("sending Frame\n");
 }
 
 void setup() {
   Serial.begin(9600);
-  while (!Serial) delay(10);
+  uint32_t t0 = millis();
+  while (!Serial && millis() - t0 < 2000) delay(10);
   Serial1.setTX(0);
   Serial1.setRX(1);
   Serial1.begin(115200);

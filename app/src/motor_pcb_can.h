@@ -9,4 +9,6 @@
 
 int send_can_msg(int id, int data);
 
+int motor_pcb_can_init();
+
 #endif
