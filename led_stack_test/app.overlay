@@ -1,0 +1,15 @@
+/*
+ * LED stack pins. To test on different pins, ONLY change these three lines.
+ *
+ *   LED stack (tower light):        PB0 / PB1 / PB2   (default below)
+ *   Main Board's own LEDs (.ioc):   red = PE14, yellow = PE15, green = PB10
+ *
+ * If a light turns ON when its pin is LOW, change GPIO_ACTIVE_HIGH to GPIO_ACTIVE_LOW.
+ */
+/ {
+    zephyr,user {
+        led-red-gpios    = <&gpiob 0 GPIO_ACTIVE_HIGH>;   /* PB0: red */
+        led-yellow-gpios = <&gpiob 1 GPIO_ACTIVE_HIGH>;   /* PB1: yellow / amber */
+        led-green-gpios  = <&gpiob 2 GPIO_ACTIVE_HIGH>;   /* PB2: green */
+    };
+};
