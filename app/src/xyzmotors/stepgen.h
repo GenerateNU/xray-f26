@@ -1,32 +1,28 @@
 #ifndef STEPGEN_H
 #define STEPGEN_H
 
-#include <stdbool.h>    
-#include <stdint.h>    
-#include "motors.h"         
+#include <stdbool.h>      // bool
+#include <stdint.h>       // uint32_t, int32_t
 
-#include <zephyr/drivers/gpio.h>
-#include <zephyr/drivers/counter.h>
-
-/* 
-    This is for the ISR, Brehensen(?), and the timer for the motion planner
-*/
-
-struct move{
-    uint32_t steps[3];          // total steps to move
-    int dir[3];
-    uint32_t interval_us;     // time between steps
+/* index order MUST match the axes[] array in stepgen.c */
+enum axis_id {
+    AXIS_X = 0,
+    AXIS_Y = 1,
+    AXIS_Z = 2,
+    AXIS_COUNT
 };
 
-#define STEPGEN_MIN_INTERVAL_US 100     // 10 kHz step rate max
-#define STEPGEN_MAX_INTERVAL_US 65535   // TIM6 is a 16-bit timer @ 1 tick = 1 us
+struct move {
+    uint32_t steps[3];
+    int      dir[3];
+    uint32_t interval_us;
+};
 
-int stepgen_init(void);
-int stepgen_start(const struct move *move);
-bool stepgen_busy(void);
-void stepgen_stop(void);
-int32_t step_gen_get_pos(int axis_position);
-void step_gen_set_pos(int axis_position, int32_t new_pos);
-
+int     stepgen_init(void);
+int     stepgen_start(const struct move *move);
+bool    stepgen_busy(void);
+void    stepgen_stop(void);
+int32_t stepgen_get_position(int axis_index);
+void    stepgen_set_position(int axis_index, int32_t value);
 
 #endif

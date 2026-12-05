@@ -2,17 +2,19 @@
 #define MOTION_COMMANDS_H
 
 #include <stdbool.h>
-#include <stdint.h>
 
 /*
     MOTION COMMANDS: turns the raw text from the app into calls to the motion planner.
 */
 
-int32_t mm_to_steps(int axis_index, float mm);
-float steps_to_mm(int axis_index, int32_t steps);
+int  control_command(const char *line);              // STOP / PAUSE / CANCEL / RESUME
+bool is_jog_command(const char *line);               // true if line starts with "JOG "
+int  jog_command(const char *line);                  // JOG <axis> <dir> <steps>
 
-int  control_command(const char *line); // STOP / PAUSE / CANCEL / SCAN / RESUME
-bool is_jog_command(const char *line);  // true if line starts with "JOG "
-int  jog_command(const char *line);     // JOG <axis> <dir> <steps>
+bool is_scan_command(const char *line);              // true if line starts with "SCAN "
+int  scan_command(const char *line);                 // SCAN <threshold> <face> <checksum>
+bool scan_request_take(int *face, int *threshold);   // main asks: "was a scan requested?"
+
+void handle_app_command(void);                       // read + handle one command, reply OK/ERR
 
 #endif

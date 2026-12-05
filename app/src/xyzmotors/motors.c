@@ -268,22 +268,6 @@ int motor_power(void) {
     return 0;
 }
 
-/* runs the instant limit for motor goes HIGH: stop motor on that axis */
-static void motor_limit_isr(const struct axis *axis)
-{
-    gpio_pin_set_dt(&axis->ena, 0);   // R1 ENABLE (PC3) LOW = R1 driver disabled
-    motor_limit_hit = true;
-}
-
-/* hook a limit switch up to its interrupt function */
-static void setup_limit(const struct axis *axis, struct gpio_callback *cb,
-                        gpio_callback_handler_t isr)
-{
-    gpio_pin_interrupt_configure_dt(&axis->limit, GPIO_INT_EDGE_TO_ACTIVE);  // fire on LOW -> HIGH
-    gpio_init_callback(cb, isr, BIT(axis->limit.pin));
-    gpio_add_callback(axis->limit.port, cb);
-}
-
 
 int axis_enable(const struct axis *axis) {
     gpio_pin_set_dt(&axis->sleep, 1); //WAKE UPPP
@@ -444,3 +428,5 @@ int axis_enable_debug(const struct axis *axis)
     printk("[diag] done, no reset\n");
     return 0;
 }
+
+
