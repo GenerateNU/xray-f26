@@ -56,7 +56,7 @@ int parse_packet(uint8_t frame[]) {
 
     printk("%d\n", radiation);
     
-    //send_can_msg(RAD_ID, radiation);
+    send_can_msg(RAD_ID, radiation);
 
     /* double buffer
     if (ring_buf_space_get(&bufA) == 0) {

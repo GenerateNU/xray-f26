@@ -112,9 +112,9 @@ void pc_tx_thread(void *p1, void *p2, void *p3)
 
     while (1) {
         k_msgq_get(&pc_tx_q, &msg, K_FOREVER);      /* sleeps until a frame arrives */
-
         for (int i = 0; i < msg.len; i++) {
             uart_poll_out(uart_pc, msg.frame[i]);
+            printk("%u", msg.frame[i]);
         }
     }
 }
@@ -161,6 +161,8 @@ int send_scan_data_to_pc() {
     packet[2] = ETX;
     packet_len++;
     
+    printk("sent to PC");
+
     return add_pc_tx_msg(packet, packet_len);
 }
 
@@ -218,7 +220,7 @@ int pc_serial_isr_init() {
 
     uart_irq_callback_user_data_set(uart_pc, pc_rx_uart_cb, NULL);
 
-    uart_irq_rx_enable(uart_pc);
+   uart_irq_rx_enable(uart_pc);
 
     return 0;
 }

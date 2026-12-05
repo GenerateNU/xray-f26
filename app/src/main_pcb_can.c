@@ -23,6 +23,7 @@ void can_rx_main(void *p1, void *p2, void *p3) {
 
 	while (1) {
 		k_msgq_get(&rx_msgq_main, &frame, K_FOREVER);
+        printk("got data!");
 
         switch (frame.id) {
             case RAD_ID:
@@ -32,6 +33,7 @@ void can_rx_main(void *p1, void *p2, void *p3) {
 
                 k_msgq_put(&rad_q, &frame.data[0], K_FOREVER);
                 
+                printk("recieved rad data!");
                 break;
             }
     }
@@ -46,6 +48,8 @@ int send_can_msg(int id, int data) {
 		.dlc = 1,
 		.data = { data },
 	};
+
+    printk("CAN MESSAGE SENT!");
 
 	return can_send(can_dev, &frame, K_MSEC(100), NULL, NULL);
 }

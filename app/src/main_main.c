@@ -11,14 +11,14 @@ K_THREAD_DEFINE(can_rx, 1024, can_rx_main, NULL, NULL, NULL, 5, 0, 0);
 K_THREAD_DEFINE(pc_tx, 1024, pc_tx_thread, NULL, NULL, NULL, 5, 0, 0);
 
 int main(void) {
-    if (main_pcb_can_init() != 0) {
-		printk("CAN setup failed");
-	}
-
     if (pc_serial_isr_init() != 0) {
         printk("PC UART setup failed\n");
         return 0;
     }
+
+    if (main_pcb_can_init() != 0) {
+		printk("CAN setup failed");
+	}
 
     while (true) {
         printk("starting");
