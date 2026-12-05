@@ -184,6 +184,7 @@ int main(void)
     motor_power();
     axis_enable(&y_axis);   // coils on at TRQ_DAC_VALUE
     axis_enable(&x_axis);
+    axis_enable(&z_axis);
 
 
     jog_serial_init();
