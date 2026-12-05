@@ -9,6 +9,20 @@ static const struct axis *const axes[AXIS_COUNT] = { &x_axis, &y_axis, &z_axis }
 static volatile bool limit_hit[AXIS_COUNT] = { false, false, false };
 static struct gpio_callback limit_cb[AXIS_COUNT];     // one callback "ticket" per switch
 
+/*
+    TODO (limit ISR):
+    1. a limit hit mid-scan does NOT stop the scan. this ISR only calls stepgen_stop(),
+       so run_move_and_wait() returns 0 ("finished") and the scan keeps going.
+       main only checks limit_any_hit() when r != 0, so ERR LIMIT never gets sent.
+       fix: in run_move_and_wait() -> return (stop_requested || limit_any_hit()) ? -1 : 0;
+       (homing is fine with that, it checks limit_is_hit() itself)
+    2. homing leaves each axis sitting ON its switch. face 1 row 2 sweeps back to X = 0,
+       so the X switch fires every scan (cuts the Y step-over short, row 3 lands wrong).
+       fix: after homing, move off the switch to the face's start corner (soft zero),
+       so sweeps never touch the switch.
+    3. the ~0.5 s switch filter = the axis keeps moving ~0.5 s past the trigger point
+       before this ISR runs. check that's OK for overtravel (esp. at scan speed).
+*/
 /* runs the instant a switch reports "pressed" (after its ~0.5 s filter) */
 static void limit_isr(const struct device *dev, struct gpio_callback *cb, uint32_t pins) {
     for (int i = 0; i < AXIS_COUNT; i++) {

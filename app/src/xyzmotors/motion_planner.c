@@ -68,6 +68,7 @@ static int run_move_and_wait(const struct move *move) {
         k_msleep(1);
     }
 
+    // TODO: also return -1 on limit_any_hit() (see TODO in motor_limit.c), otherwise a limit hit mid-scan is ignored
     return stop_requested ? -1 : 0; // stopped, or finished?
 }
 

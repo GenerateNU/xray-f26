@@ -250,7 +250,7 @@ JOG:
                 serial_conn_reply(MSG_FACE_END);                  // face done
                 done_since = k_uptime_get();
                 state = STATE_TASK_COMPLETED;
-            } else if (limit_any_hit()) {
+            } else if (limit_any_hit()) {   // TODO: never reached yet, a limit mid-scan returns r == 0 (see TODO in motor_limit.c)
                 serial_conn_reply("ERR LIMIT\n");                 // hit a limit mid-scan = critical
                 state = STATE_ERROR;
             } else {
