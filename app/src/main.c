@@ -178,13 +178,13 @@ int main(void)
 
     // k_msleep(100000);   // DELAYED TORQUE: old 100 s wait, replaced by the timer below
     //axis_setup(&x_axis);
-    axis_setup(&y_axis);
+    axis_setup(&x_axis);
     //axis_setup(&z_axis);
 
     motor_power();
     k_msleep(500);
-    axis_enable(&y_axis);
-    axis_move(&y_axis, 5000, 1, 1000);  //move 2 rev direciton 1 in 500us steps
+    axis_enable(&x_axis);
+    //axis_move(&x_axis, 5000, 1, 1000);  //move 2 rev direciton 1 in 500us steps
     //k_msleep(500);
     //k_msleep(500);
     //axis_enable(&x_axis);
@@ -192,7 +192,7 @@ int main(void)
     //axis_enable(&z_axis);
     //k_msleep(500);
 
-    //jog_serial_init();
+    jog_serial_init();
 
     /* ===== SOFT START (commented out) =====
        everything is configured and the y coils are on at the low current.
@@ -216,5 +216,9 @@ int main(void)
         k_msleep(10);
     }
     */
+   while (true) {
+        jog_serial_poll();      // handle a command from the app, if one arrived
+        k_msleep(10);
+    }
 
 }
