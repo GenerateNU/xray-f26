@@ -177,15 +177,18 @@ int main(void)
     diag_print_reset_cause();    // DIAG: why did we last reboot?
 
     // k_msleep(100000);   // DELAYED TORQUE: old 100 s wait, replaced by the timer below
-    axis_setup(&x_axis);
+    //axis_setup(&x_axis);
     axis_setup(&y_axis);
-    axis_setup(&z_axis);
+    //axis_setup(&z_axis);
 
     motor_power();
+    k_msleep(500);
     axis_enable(&y_axis);   // coils on at TRQ_DAC_VALUE
-    axis_enable(&x_axis);
-    axis_enable(&z_axis);
-
+    //k_msleep(500);
+    //axis_enable(&x_axis);
+    //k_msleep(500);
+    //axis_enable(&z_axis);
+    //k_msleep(500);
 
     jog_serial_init();
 
