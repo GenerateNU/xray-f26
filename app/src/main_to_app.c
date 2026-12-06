@@ -148,8 +148,8 @@ int send_scan_data_to_pc() {
 
     /*
     if (rad >= threshold && !RESCAN) {
-        // activate interupt.
-        // irq_enable(IRQ_Radiation);
+        // activate.
+        k_work_submit(&rescan_motion);
         RESCAN = true;
     }
     */

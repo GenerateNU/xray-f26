@@ -8,6 +8,8 @@
 #include "feather_to_motor.h"
 #include "main_pcb_can.h"
 
+K_WORK_DEFINE(rescan_motion, rescan);
+
 bool rescan() {
     uint8_t threshold_msg = {STX, '!', '!', ETX};
     add_pc_tx_msg(threshold_msg, 4);
