@@ -26,7 +26,6 @@ static uint32_t                  jar[3];
 static volatile int32_t          pos[3] = {0, 0, 0}; // current position in microsteps (for each axis)
 
 
-
 static void timer_isr(const struct device *dev, void *user_data) {
 
     if (!move_busy) {
@@ -141,23 +140,12 @@ void stepgen_stop(void) {
 }
 
 // get dat position!
-int32_t step_gen_get_pos(int axis_position) {
-    return pos[axis_position];
+int32_t stepgen_get_position(int axis_index) {
+    return pos[axis_index];
 }
 
 // set dat position!
-// just for ref: if its like step_gen_set_pos(2, 0) it would be z axis @ home
-void step_gen_set_pos(int axis_position, int32_t new_pos) {
-    pos[axis_position] = new_pos;
-}
-
-/* TODO: real position tracking (position[] array + count in the ISR). placeholder for now */
-int32_t stepgen_get_position(int axis_index) {
-    (void)axis_index;
-    return 0;
-}
-
+// just for ref: stepgen_set_position(2, 0) = z axis @ home
 void stepgen_set_position(int axis_index, int32_t value) {
-    (void)axis_index;
-    (void)value;
+    pos[axis_index] = value;
 }

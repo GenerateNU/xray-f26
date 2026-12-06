@@ -18,6 +18,7 @@ static volatile bool scan_requested      = false;
 static volatile int  requested_face      = 0;
 static volatile int  requested_threshold = 0;
 
+static volatile bool home_requested = false;
 
 
 
@@ -40,13 +41,17 @@ int control_command(const char *line) {
         safe_trigger();            // then shut everything off
         return 0;
     }
-    /*
+    
 
     if (strcmp(line, "HOME") == 0) {
-        return home_all();                 // Z → X → Y (from homing.c)
+        if (motion_planner_busy()) {
+            return -1;                      // don't home mid-move or mid-scan → ERR
+        }
+        home_requested = true;            // flag for main
+        return 0;                           // → OK
     }
 
-    */
+
 
     if (strcmp(line, "PAUSE") == 0) {
         motion_planner_stop();              // stop any running move (motors stay powered)
@@ -142,6 +147,10 @@ int jog_command(const char *line) {
         printk("ERR BUSY\n");               // already moving, send STOP or wait
         return -1;
     }
+    if (ret == -EPERM) {
+        printk("ERR NOT_POWERED\n");        // drivers off (after STOP / error / e-stop): send HOME
+        return -1;
+    }
     if (ret != 0) {
         printk("ERR JOG_REJECTED (%d)\n", ret);
         return -1;
@@ -158,6 +167,14 @@ bool scan_request_take(int *face, int *threshold) {
     *face      = requested_face;
     *threshold = requested_threshold;
     scan_requested = false;                 // clear it, so it only runs once
+    return true;
+}
+
+bool home_request_take(void) {
+    if (!home_requested) {
+        return false;                      // nothing waiting
+    }
+    home_requested = false;                // clear it, so it only runs once
     return true;
 }
 
@@ -181,6 +198,3 @@ void handle_app_command(void) {
 
     serial_conn_reply(result == 0 ? "OK\n" : "ERR\n");
 }
-
-
-

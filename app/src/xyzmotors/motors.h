@@ -30,6 +30,9 @@ int axis_enable(const struct axis *axis);
 
 int axis_move(const struct axis *axis, int steps, int dir, uint32_t step_interval_us);
 
-void safe_trigger(void);
+void safe_trigger(void);              // all motors off (also clears motors_powered)
+
+int  power_up(void);                  // motor power + enable X, Y, Z (paced). 0 = all on
+bool motors_powered(void);            // true between a good power_up() and the next safe_trigger()
 
 #endif

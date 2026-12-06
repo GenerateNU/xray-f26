@@ -14,5 +14,7 @@ int  motion_planner_scan(const struct face *face);
 bool motion_planner_busy(void);
 void motion_planner_stop(void);
 int  motion_planner_move_and_wait(const struct move *move);
+void motion_planner_clear_stop(void);        // homing: forget an old STOP before starting
+bool motion_planner_stop_requested(void);    // was STOP/PAUSE/CANCEL sent?
 
 #endif

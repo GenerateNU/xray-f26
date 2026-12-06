@@ -37,7 +37,12 @@ int motion_planner_jog(enum axis_id axis, int dir, uint32_t steps) {
         return -EINVAL;
     }
 
-    // 4. one move at a time (and no jogging mid-scan). the app has to wait (or send STOP)
+    // 4. drivers have to be on, and no e-stop (after STOP/ERROR: HOME first)
+    if (!motors_powered() || estop_triggered()) {
+        return -EPERM;
+    }
+
+    // 5. one move at a time (and no jogging mid-scan). the app has to wait (or send STOP)
     if (motion_planner_busy()) {                                  // FIX 3: was stepgen_busy()
         return -EBUSY;
     }
@@ -53,10 +58,15 @@ int motion_planner_jog(enum axis_id axis, int dir, uint32_t steps) {
 }
 
 
+/* anything that means "don't move": STOP/PAUSE/CANCEL, e-stop, or the drivers are off */
+static bool must_not_move(void) {
+    return stop_requested || estop_triggered() || !motors_powered();
+}
+
 static int run_move_and_wait(const struct move *move) {
 
-    if (stop_requested) {
-        return -1;                  // already told to stop → don't start
+    if (must_not_move()) {
+        return -1;                  // already told to stop / no power → don't start
     }
 
     if (stepgen_start(move) != 0) {
@@ -68,12 +78,44 @@ static int run_move_and_wait(const struct move *move) {
         k_msleep(1);
     }
 
-    // TODO: also return -1 on limit_any_hit() (see TODO in motor_limit.c), otherwise a limit hit mid-scan is ignored
-    return stop_requested ? -1 : 0; // stopped, or finished?
+    // stopped by the app, e-stop, drivers off, or a limit fired mid-move? (the limit ISR only calls stepgen_stop())
+    return (must_not_move() || limit_any_hit()) ? -1 : 0;
+}
+
+
+/* travel speed per axis (~12.5 mm/s, gentle for testing) */
+static const uint32_t travel_us[3] = { 6284, 6284, 266 };   // X, Y, Z
+
+/* drive to a target position, ONE axis at a time: Z first, then X, then Y */
+static int travel_to(const int32_t target[3]) {
+    const enum axis_id order[3] = { AXIS_Z, AXIS_X, AXIS_Y };
+
+    for (int k = 0; k < 3; k++) {
+        enum axis_id a = order[k];
+
+        int32_t delta = target[a] - stepgen_get_position(a);          // how far, and which way?
+        if (delta == 0) {
+            continue;                                   // already there
+        }
+
+        struct move m = { 0 };
+        m.dir[a]       = (delta > 0) ? 1 :0; // positive → forward (1)
+        m.steps[a]     = (delta > 0) ? delta : -delta;  // the size, always positive
+        m.interval_us  = travel_us[a];
+
+        if (run_move_and_wait(&m) != 0) {
+            return -1;                                  // stopped / limit → give up
+        }
+    }
+    return 0;
 }
 
 
 int motion_planner_scan(const struct face *face) {
+    if (face == NULL) {
+        return -1;                  // not a real face number
+    }
+
     static struct move plan[MAX_SCAN_MOVES];
 
     int n = raster_build(face, plan, MAX_SCAN_MOVES);
@@ -83,6 +125,12 @@ int motion_planner_scan(const struct face *face) {
 
     stop_requested = false;
     scanning = true;                // FIX 1: the scan starts
+
+    if (travel_to(face->start_pos) != 0) {      // ← NEW: get to the corner first
+        scanning = false;                        // leaving early: clear it!
+        return -1;
+    }
+
 
     for (int i = 0; i < n; i++) {
         if (run_move_and_wait(&plan[i]) != 0) {
@@ -106,8 +154,17 @@ void motion_planner_stop(void) {
     stepgen_stop();
 }
 
-/* for homing: run ONE move and wait. returns -1 if it got stopped (e.g. a limit fired) */
+/* for homing: run ONE move and wait. returns -1 if it got stopped (e.g. a limit fired).
+   does NOT clear an old STOP: a STOP mid-homing has to end homing, not just one move */
 int motion_planner_move_and_wait(const struct move *move) {
-    stop_requested = false;          // fresh: an old STOP shouldn't block homing
     return run_move_and_wait(move);
+}
+
+/* start of a fresh motion sequence (homing): forget any old STOP */
+void motion_planner_clear_stop(void) {
+    stop_requested = false;
+}
+
+bool motion_planner_stop_requested(void) {
+    return stop_requested;
 }

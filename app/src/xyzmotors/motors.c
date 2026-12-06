@@ -82,6 +82,16 @@ static const struct gpio_dt_spec motor_arm = GPIO_DT_SPEC_GET(USER_NODE, motor_a
 static const struct gpio_dt_spec estop_status = GPIO_DT_SPEC_GET(USER_NODE, estop_pin_gpios);
 static const struct gpio_dt_spec arm_status = GPIO_DT_SPEC_GET(USER_NODE, motor_arm_status_gpios);
 
+/* true only after power_up() got all 3 drivers on. safe_trigger() clears it.
+   anything that moves the motors checks this, so we never "move" with the drivers off. */
+static volatile bool powered = false;
+
+bool motors_powered(void) { return powered; }
+
+/* ---- POWER-UP PACING: don't slam everything on at once ---- */
+#define MOTOR_RAIL_SETTLE_MS   250   // after arming motor power: let the rail charge before waking drivers
+#define AXIS_STAGGER_MS        200   // between enabling each driver: spreads out the inrush current
+
 
 static int drv_write_reg(const struct axis *axis, uint8_t addy, uint8_t value) 
 {
@@ -117,8 +127,6 @@ static int drv_read_reg(const struct axis *axis, uint8_t addy, uint8_t *value) {
 }
 
 static int drv_configure(const struct axis *axis) {
-
-    uint8_t value;
 
     // set the microstepping to 1/4
     if (drv_write_reg(axis, DRV_REG_CTRL2, MICROSTEP_1_4) != 0) {
@@ -173,6 +181,8 @@ const struct axis z_axis = {
 void safe_trigger(void) {
 
     const struct axis *axes[] = { &x_axis, &y_axis, &z_axis };
+
+    powered = false;                // from here on, nothing may move until power_up() again
 
     // 0. stop sending step pulses FIRST (kills the timer ISR)
     stepgen_stop();
@@ -324,6 +334,27 @@ int axis_enable(const struct axis *axis) {
     printk("%s axis is enabled \n", axis->name);
     return 0;
 };
+
+
+/* motor power + enable all 3 axes, one at a time with a pause in between.
+   used at boot, after a critical error / STOP (REHOME), and to wake up after STOP MACHINE */
+int power_up(void) {
+    if (motor_power() != 0) {
+        return -1;
+    }
+    k_msleep(MOTOR_RAIL_SETTLE_MS);
+
+    const struct axis *axes[] = { &x_axis, &y_axis, &z_axis };
+    for (int i = 0; i < 3; i++) {
+        if (axis_enable(axes[i]) != 0) {
+            return -1;                      // axis_enable() already called safe_trigger()
+        }
+        k_msleep(AXIS_STAGGER_MS);
+    }
+
+    powered = true;
+    return 0;
+}
 
 //MOVE THE AXIS 
 

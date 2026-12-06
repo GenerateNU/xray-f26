@@ -14,6 +14,7 @@ struct face {
     int      step_dir;            // direction of every step over (0/1)
     uint32_t sweep_interval_us;   // sweep speed
     uint32_t step_interval_us;    // step-over speed
+    int32_t  start_pos[3];        // where this face's first sweep starts (X, Y, Z steps from home)
 };
 
 const struct face *face_get(int face_num);

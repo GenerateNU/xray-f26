@@ -9,5 +9,6 @@
     returns 0 if it worked, -1 on timeout (switch never fired) or if it got stopped.
 */
 int home_axis(enum axis_id axis);
+int home_all(void);         // Z -> X -> Y
 
 #endif

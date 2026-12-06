@@ -27,13 +27,25 @@ static const struct home_cfg home_cfg[AXIS_COUNT] = {
                  .backoff_steps = 3008, .max_steps = 450000 },
 };
 
-//move one axis, and then wait. 
+/* STOP from the app, e-stop, or drivers off = give up on homing right now */
+static bool homing_aborted(void) {
+    return motion_planner_stop_requested() || estop_triggered() || !motors_powered();
+}
+
+/* move one axis, and then wait.
+   a limit switch ending the move is NORMAL here (that's how homing finds 0), so that's not an error.
+   returns -1 only if homing got aborted. */
 static int home_move(enum axis_id axis, int dir, uint32_t steps, uint32_t interval_us) {
     struct move m = { 0 };
     m.steps[axis]  = steps;
     m.dir[axis]    = dir;
     m.interval_us  = interval_us;
-    return motion_planner_move_and_wait(&m);    // -1 if it got stopped (e.g. the switch fired)
+    motion_planner_move_and_wait(&m);
+    if (homing_aborted()) {
+        printk("ERROR! axis %d homing aborted (STOP / e-stop / power)\n", axis);
+        return -1;
+    }
+    return 0;
 }
 
 int home_axis(enum axis_id axis) {
@@ -42,25 +54,25 @@ int home_axis(enum axis_id axis) {
 
     // already on the switch? back off first
     if (gpio_pin_get_dt(&axes[axis]->limit) == 1) {    // 1 = "active" = pressed
-        home_move(axis, away, c->backoff_steps, c->slow_us);
+        if (home_move(axis, away, c->backoff_steps, c->slow_us) != 0) return -1;
         k_msleep(HOME_SETTLE_MS);
     }
 
     // APPROACH
     limit_clear(axis);
-    home_move(axis, c->toward_dir, c->max_steps, c->approach_us);
+    if (home_move(axis, c->toward_dir, c->max_steps, c->approach_us) != 0) return -1;
     if (!limit_is_hit(axis)) {
         printk("ERROR! axis %d homing timeout (approach)\n", axis);
         return -1;
     }
 
     // BACK OFF + let the filter release
-    home_move(axis, away, c->backoff_steps, c->slow_us);
+    if (home_move(axis, away, c->backoff_steps, c->slow_us) != 0) return -1;
     k_msleep(HOME_SETTLE_MS);
 
     // SLOW APPROACH (should hit within ~2x the back-off)
     limit_clear(axis);
-    home_move(axis, c->toward_dir, c->backoff_steps * 2, c->slow_us);
+    if (home_move(axis, c->toward_dir, c->backoff_steps * 2, c->slow_us) != 0) return -1;
     if (!limit_is_hit(axis)) {
         printk("ERROR! axis %d homing timeout (slow)\n", axis);
         return -1;
@@ -69,5 +81,18 @@ int home_axis(enum axis_id axis) {
     // ZERO
     stepgen_set_position(axis, 0);
     limit_clear(axis);                               // so the first scan doesn't think a limit fired!
+    return 0;
+}
+
+/* Z first (lifts the sensor out of the way), then X, then Y */
+int home_all(void) {
+    motion_planner_clear_stop();        // fresh start: an OLD stop shouldn't block homing (a new one will)
+    limit_clear(AXIS_X);                // homing handles the switches itself: drop stale flags,
+    limit_clear(AXIS_Y);                // otherwise limit_any_hit() makes every move look "stopped"
+    limit_clear(AXIS_Z);
+
+    if (home_axis(AXIS_Z) != 0) return -1;
+    if (home_axis(AXIS_X) != 0) return -1;
+    if (home_axis(AXIS_Y) != 0) return -1;
     return 0;
 }
