@@ -183,14 +183,16 @@ int main(void)
 
     motor_power();
     k_msleep(500);
-    axis_enable(&y_axis);   // coils on at TRQ_DAC_VALUE
+    axis_enable(&y_axis);
+    axis_move(&y_axis, 5000, 1, 1000);  //move 2 rev direciton 1 in 500us steps
+    //k_msleep(500);
     //k_msleep(500);
     //axis_enable(&x_axis);
     //k_msleep(500);
     //axis_enable(&z_axis);
     //k_msleep(500);
 
-    jog_serial_init();
+    //jog_serial_init();
 
     /* ===== SOFT START (commented out) =====
        everything is configured and the y coils are on at the low current.
@@ -200,7 +202,7 @@ int main(void)
     int64_t torque_full_at = k_uptime_get() + TORQUE_DELAY_MS;
     bool torque_full = false;
     printk("configured. full current in %d s\n", TORQUE_DELAY_MS / 1000);
-    ===== END SOFT START ===== */
+    ===== END SOFT START ===== 
 
     while (true) {
         /* ===== SOFT START (commented out) =====
@@ -208,10 +210,11 @@ int main(void)
             axis_torque_full(&y_axis);
             torque_full = true;
         }
-        ===== END SOFT START ===== */
+        ===== END SOFT START ===== 
 
         jog_serial_poll();      // handle a command from the app, if one arrived
         k_msleep(10);
     }
+    */
 
 }

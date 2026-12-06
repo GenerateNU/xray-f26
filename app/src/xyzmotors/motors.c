@@ -55,10 +55,9 @@ Z AXIS
 #define ISTSL_VALUE      TRQ_DAC_VALUE   // same as moving current (for now)
 #define CTRL13_VREF_INT  0x12   // internal 3.3V reference on (bit 1), rest at default
 
-/* ===== SOFT START (commented out) =====
-   boot at a low current, then main.c calls axis_torque_full() later to go up to TRQ_DAC_VALUE
-#define TRQ_DAC_START    0x20
-===== END SOFT START ===== */
+/* SOFT START: boot at TRQ_DAC_VALUE, then main.c calls axis_torque_full()
+   ~1 s later to raise the moving current to TRQ_DAC_FULL */
+#define TRQ_DAC_FULL     0x64
 
 
 /*
@@ -329,23 +328,21 @@ int axis_enable(const struct axis *axis) {
     return 0;
 };
 
-/* ===== SOFT START (commented out) =====
-   bump the current from TRQ_DAC_START up to the real TRQ_DAC_VALUE
+/* SOFT START: bump the current from TRQ_DAC_VALUE up to TRQ_DAC_FULL */
 int axis_torque_full(const struct axis *axis) {
     uint8_t value;
 
-    drv_write_reg(axis, DRV_REG_CTRL11, TRQ_DAC_VALUE);
+    drv_write_reg(axis, DRV_REG_CTRL11, TRQ_DAC_FULL);
     drv_read_reg(axis, DRV_REG_CTRL11, &value);
-    if (value != TRQ_DAC_VALUE) {
+    if (value != TRQ_DAC_FULL) {
         printk("ERROR! %s full current readback 0x%02X\n", axis->name, value);
         safe_trigger();
         return -1;
     }
 
-    printk("%s axis current 0x%02X -> 0x%02X\n", axis->name, TRQ_DAC_START, TRQ_DAC_VALUE);
+    printk("%s axis current 0x%02X -> 0x%02X\n", axis->name, TRQ_DAC_VALUE, TRQ_DAC_FULL);
     return 0;
 }
-===== END SOFT START ===== */
 
 //MOVE THE AXIS 
 
