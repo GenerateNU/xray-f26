@@ -84,10 +84,12 @@ int motor_command(const char *line) {
 
 */
 
-        //30,000 us into rpm is 10 rpm
-        axis_move(axis, steps, dir, 30000);
+        //7500 us into rpm is 10 rpm
+        // 15000 us into rpm is 5 rpm
+        axis_move(axis, steps, dir, 1500);
         printk("OK JOG\n");
         return 0;
+        
     }
 
     printk("ERR UNKNOWN_CMD\n");
