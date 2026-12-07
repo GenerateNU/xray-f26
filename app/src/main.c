@@ -12,15 +12,19 @@
 // zephyr/device.h is included eventually through kernel.h
 #include <zephyr/drivers/gpio.h>
 
+#include "main_to_app.h"
+#include "main_pcb_can.h"
+
 
 #define USER_NODE DT_PATH(zephyr_user)
 static const struct gpio_dt_spec fw_status_pin = GPIO_DT_SPEC_GET(USER_NODE, fwe_status_led_gpios);
 
-
+K_THREAD_DEFINE(sender, 1024, pc_mcu_communication_thread, NULL, NULL, NULL, 5, 0, 0);
+K_THREAD_DEFINE(can_rx, 1024, can_rx_main, NULL, NULL, NULL, 5, 0, 0);
+K_THREAD_DEFINE(pc_tx, 1024, pc_tx_thread, NULL, NULL, NULL, 5, 0, 0);
 
 int main(void)
 {
-    
     //BLINK FW STATUS BIN FOR LIKE THREE TIMES ONCE ITS BOOTED!
     gpio_pin_configure_dt(&fw_status_pin, GPIO_OUTPUT_INACTIVE);
     for (int i = 0; i < 3; i++) {          // 3 quick blinks = "I just booted"
@@ -66,15 +70,23 @@ int main(void)
     //MOTOR MOVEMENT 
     axis_move(&x_axis, 1000, 1, 1000); // move 1000 steps in direction 1 with interval of 1000 us
 
+    // initalize communication
+    if (pc_serial_isr_init() != 0) {
+        printk("PC UART setup failed\n");
+        return 0;
+    }
+
+    if (main_pcb_can_init() != 0) {
+		printk("CAN setup failed");
+        return 0;
+	}
 
     // JOGGGING THE MOTORS
     jog_serial_init();
 
     while (true) {
+        printk("starting");
         jog_serial_poll();      // handle a command from the app, if one arrived
         k_msleep(10);
     }
-
-
-  
 }
