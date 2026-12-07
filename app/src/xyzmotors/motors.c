@@ -86,6 +86,9 @@ static const struct gpio_dt_spec arm_status = GPIO_DT_SPEC_GET(USER_NODE, motor_
    anything that moves the motors checks this, so we never "move" with the drivers off. */
 static volatile bool powered = false;
 
+/* is each driver's ENA pin high right now? (see motors_wake / motors_rest) */
+static bool outputs_on[3] = { false, false, false };
+
 bool motors_powered(void) { return powered; }
 
 /* ---- POWER-UP PACING: don't slam everything on at once ---- */
@@ -190,6 +193,7 @@ void safe_trigger(void) {
     // 1. driver outputs off (instant, hardware)
     for (int i = 0; i < 3; i++) {
         gpio_pin_set_dt(&axes[i]->ena, 0);
+        outputs_on[i] = false;
     }
 
     gpio_pin_set_dt(&motion_en, 0);
@@ -353,7 +357,70 @@ int power_up(void) {
     }
 
     powered = true;
+    for (int i = 0; i < 3; i++) {
+        outputs_on[i] = true;               // axis_enable() left every ENA pin high
+    }
     return 0;
+}
+
+
+/* ======================= IDLE RELEASE =======================
+   drivers only drive the coils while moving (or just finished moving).
+   idle = ENA low = no coil current: cooler motors + drivers, less power.
+   the drivers stay configured and awake, and the step counter (position) is kept,
+   so waking back up is just ENA high again.
+
+   CAREFUL: with ENA low the motor can be turned by hand / pushed. if a carriage
+   gets moved while released, the position is wrong until the next HOME.
+
+   Z is NOT released: it carries the sensor and could drop under gravity with no
+   holding current. only set it true once you've checked the 30:1 gearbox can't
+   be back-driven (power on, release, push down on Z: does it move?). */
+static const bool release_when_idle[3] = { true, true, false };   // X, Y, Z
+
+#define WAKE_SETTLE_MS  10      // after ENA high: let the coil current come up before stepping
+
+int motors_wake(void) {
+    if (!powered) {
+        return -1;                          // power is off: needs power_up() (HOME), not a wake
+    }
+
+    const struct axis *axes[] = { &x_axis, &y_axis, &z_axis };
+    bool woke_any = false;
+
+    for (int i = 0; i < 3; i++) {
+        if (!outputs_on[i]) {
+            gpio_pin_set_dt(&axes[i]->ena, 1);
+            outputs_on[i] = true;
+            woke_any = true;
+        }
+    }
+    if (!woke_any) {
+        return 0;                           // already awake: no delay
+    }
+
+    k_msleep(WAKE_SETTLE_MS);
+
+    // a driver that faults when its outputs come back on = critical
+    for (int i = 0; i < 3; i++) {
+        if (gpio_pin_get_dt(&axes[i]->nfault) == 1) {
+            printk("ERROR! %s axis fault on wake\n", axes[i]->name);
+            safe_trigger();
+            return -1;
+        }
+    }
+    return 0;
+}
+
+void motors_rest(void) {
+    const struct axis *axes[] = { &x_axis, &y_axis, &z_axis };
+
+    for (int i = 0; i < 3; i++) {
+        if (release_when_idle[i] && outputs_on[i]) {
+            gpio_pin_set_dt(&axes[i]->ena, 0);
+            outputs_on[i] = false;
+        }
+    }
 }
 
 //MOVE THE AXIS 

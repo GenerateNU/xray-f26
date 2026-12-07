@@ -16,5 +16,6 @@ void motion_planner_stop(void);
 int  motion_planner_move_and_wait(const struct move *move);
 void motion_planner_clear_stop(void);        // homing: forget an old STOP before starting
 bool motion_planner_stop_requested(void);    // was STOP/PAUSE/CANCEL sent?
+void motion_planner_idle_tick(void);         // call every main loop: releases motors after IDLE_RELEASE_MS still
 
 #endif

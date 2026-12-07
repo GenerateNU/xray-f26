@@ -18,9 +18,18 @@
 static const struct gpio_dt_spec fw_status_pin = GPIO_DT_SPEC_GET(USER_NODE, fwe_status_led_gpios);
 
 
-/* ---- PROTOCOL PLACEHOLDERS: swap once confirmed with Deven ---- */
-#define MSG_FACE_START   "START\n"
-#define MSG_FACE_END     "END\n"
+/* ---- PROTOCOL PLACEHOLDERS: swap once confirmed with Deven ----
+   each one is followed by the face number, e.g. "START 2\n" ... "END 2\n" */
+#define MSG_FACE_START   "START"
+#define MSG_FACE_END     "END"
+#define MSG_HOMED        "HOMED\n"
+
+/* send "<what> <face>\n" to the app, e.g. "END 3\n" */
+static void reply_face(const char *what, int face) {
+    char msg[16];
+    snprintf(msg, sizeof(msg), "%s %d\n", what, face);
+    serial_conn_reply(msg);
+}
 
 /* CASE TASK COMPLETED: how long to wait for a new command before shutting down */
 #define TASK_DONE_TIMEOUT_MS   (2 * 60 * 1000)     // 2 minutes
@@ -143,6 +152,7 @@ int main(void)
             if (home_all() == 0) {
                 homed = true;
                 printk("HOMED\n");
+                serial_conn_reply(MSG_HOMED);           // tell the app: safe to send SCAN now
                 state = STATE_IDLE;
             } else {
                 homed = false;
@@ -200,12 +210,12 @@ int main(void)
 
     <EXIT WHEN> all motion commands are executed --> CASE TASK COMPLETED
 */
-            serial_conn_reply(MSG_FACE_START);                    // tell the app: starting this face
+            reply_face(MSG_FACE_START, face);                     // tell the app: starting this face
 
             int r = motion_planner_scan(face_get(face));          // STOP still works inside!
 
             if (r == 0) {
-                serial_conn_reply(MSG_FACE_END);                  // face done
+                reply_face(MSG_FACE_END, face);                   // face done
                 done_since = k_uptime_get();
                 state = STATE_TASK_COMPLETED;
             } else if (limit_any_hit() || estop_triggered()) {
@@ -319,6 +329,7 @@ int main(void)
             break;
         }
 
+        motion_planner_idle_tick();     // nothing moved for a while? release X/Y (see motors_rest)
         k_msleep(10);
     }
 }

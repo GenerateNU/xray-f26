@@ -14,9 +14,37 @@
 static volatile bool stop_requested = false;
 static volatile bool scanning = false;
 
+/* motors release this long after the last move ends.
+   must be longer than any pause INSIDE a sequence (homing waits 600 ms between moves),
+   so X/Y stay held for a whole homing / scan and only let go once it's really over */
+#define IDLE_RELEASE_MS 1000
+static int64_t last_motion_ms = 0;
+
 
 int motion_planner_init(void) {
     return stepgen_init();
+}
+
+/* EVERY move goes through here: drivers on first, then step */
+static int start_move(const struct move *move) {
+    if (motors_wake() != 0) {
+        return -EPERM;                      // power off, or a driver faulted waking up
+    }
+    last_motion_ms = k_uptime_get();
+    return stepgen_start(move);
+}
+
+/* call often from main (every loop). releases the motors once nothing has moved for a while */
+void motion_planner_idle_tick(void) {
+    int64_t now = k_uptime_get();
+
+    if (motion_planner_busy()) {
+        last_motion_ms = now;               // still moving / mid-scan: keep the timer fresh
+        return;
+    }
+    if (motors_powered() && now - last_motion_ms > IDLE_RELEASE_MS) {
+        motors_rest();                      // does nothing if already released
+    }
 }
 
 
@@ -53,8 +81,8 @@ int motion_planner_jog(enum axis_id axis, int dir, uint32_t steps) {
     move.dir[axis]   = dir;
     move.interval_us = JOG_INTERVAL_US;
 
-    // hand it to stepgen. this returns right away, the timer ISR does the stepping
-    return stepgen_start(&move);
+    // wake the drivers + hand it to stepgen. this returns right away, the timer ISR does the stepping
+    return start_move(&move);
 }
 
 
@@ -69,8 +97,8 @@ static int run_move_and_wait(const struct move *move) {
         return -1;                  // already told to stop / no power → don't start
     }
 
-    if (stepgen_start(move) != 0) {
-        return -1;                  // couldn't start
+    if (start_move(move) != 0) {
+        return -1;                  // couldn't start (or drivers wouldn't wake)
     }
 
     while (stepgen_busy()) {        // while the motor is still moving…
