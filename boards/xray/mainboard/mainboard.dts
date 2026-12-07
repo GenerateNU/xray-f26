@@ -128,3 +128,21 @@
 	};
 
 };
+
+/* CAN to the Motor Board (from Deven's pcb_pc_communication).
+   USB serial to the app is NOT defined here: it lives in app/boards/mainboard.overlay */
+/ {
+	chosen {
+		zephyr,canbus = &fdcan2;
+	};
+};
+
+&fdcan2 {
+	clocks = <&rcc STM32_CLOCK(APB1, 25)>,
+	         <&rcc STM32_SRC_HSE FDCAN_SEL(0)>;
+	pinctrl-0 = <&fdcan2_rx_pb12 &fdcan2_tx_pb13>;
+	pinctrl-names = "default";
+	bitrate = <500000>;
+	sample-point = <875>;
+	status = "okay";
+};

@@ -45,8 +45,7 @@
 	div-r = <2>;
 	clocks = <&clk_hse>;
 	status = "okay";
-};
-
+}; 
 &rcc {
 	clocks = <&pll>;
 	clock-frequency = <DT_FREQ_M(170)>;
@@ -61,4 +60,28 @@
 	pinctrl-names = "default";
 	current-speed = <115200>;
 	status = "okay";
+};
+
+/ {
+	chosen {
+		zephyr,canbus = &fdcan2;
+	};
+};
+
+&fdcan2 {
+	clocks = <&rcc STM32_CLOCK(APB1, 25)>,
+	         <&rcc STM32_SRC_HSE FDCAN_SEL(0)>;
+	pinctrl-0 = <&fdcan2_rx_pb12 &fdcan2_tx_pb13>;
+	pinctrl-names = "default";
+	bitrate = <500000>;
+	sample-point = <875>;
+	status = "okay";
+};
+
+&usart3 {
+    pinctrl-0 = <&usart3_tx_pb10 &usart3_rx_pb11>;
+    pinctrl-names = "default";
+    current-speed = <115200>;
+	tx-rx-swap;
+    status = "okay";
 };
