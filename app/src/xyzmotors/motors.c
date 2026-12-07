@@ -51,10 +51,17 @@ Z AXIS
 #define DRV_REG_CTRL11   0x0E   // TRQ_DAC: the current dial (0-255)
 #define DRV_REG_CTRL13   0x10   // VREF_INT_EN lives in bit 1
 #define TRQ_DAC_VALUE    0x20
-//#define TRQ_DAC_VALUE    0x97 
+//#define TRQ_DAC_VALUE    0x97
 #define DRV_REG_CTRL10   0x0D   // ISTSL: holding current
 #define ISTSL_VALUE      TRQ_DAC_VALUE   // same as moving current (for now)
 #define CTRL13_VREF_INT  0x12   // internal 3.3V reference on (bit 1), rest at default
+
+/* IDLE POWER (option C): X/Y are fully released when idle (release_when_idle + motors_rest).
+   Z is never released (gravity): the driver's standstill current reduction drops it to
+   Z_HOLD_VALUE (~70% of run) on its own ~64 ms after the last step. values from TRQDAC.md */
+#define DRV_REG_CTRL12   0x0F                          // EN_STSL lives in bit 7
+#define CTRL12_STSL_ON   0xA0                          // EN_STSL = 1, rest at default (0x20)
+#define Z_HOLD_VALUE     ((TRQ_DAC_VALUE * 7) / 10)    // Z holding current, ~70% of TRQ_DAC_VALUE
 
 
 /*
@@ -140,7 +147,19 @@ static int drv_configure(const struct axis *axis) {
 
 
     drv_write_reg(axis, DRV_REG_CTRL11, TRQ_DAC_VALUE);    // 1. set the current
-    drv_write_reg(axis, DRV_REG_CTRL10, ISTSL_VALUE);      // holding current (same for now)
+    if (axis == &z_axis) {
+        // Z: hold at ~70% when stopped (driver does the drop on its own)
+        uint8_t value;
+        drv_write_reg(axis, DRV_REG_CTRL10, Z_HOLD_VALUE);
+        drv_write_reg(axis, DRV_REG_CTRL12, CTRL12_STSL_ON);
+        drv_read_reg(axis, DRV_REG_CTRL12, &value);
+        if (value != CTRL12_STSL_ON) {
+            printk("WARNING! Z standstill reduction readback 0x%02X (want 0x%02X)\n",
+                   value, CTRL12_STSL_ON);       // not fatal: Z just holds at full current
+        }
+    } else {
+        drv_write_reg(axis, DRV_REG_CTRL10, ISTSL_VALUE);  // X/Y: unused (they get released instead)
+    }
     drv_write_reg(axis, DRV_REG_CTRL13, CTRL13_VREF_INT);  // 2. turn on the internal reference
 
     printk("%s axis is configured \n", axis->name);
