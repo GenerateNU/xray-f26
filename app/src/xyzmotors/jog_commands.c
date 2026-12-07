@@ -71,8 +71,21 @@ int motor_command(const char *line) {
             printk("ERR BAD_AXIS\n");
             return -1;
         }
+/*
+// enable the motor right before we move it
 
-        axis_move(axis, steps, dir, 1000);    
+        if (axis_enable(axis) != 0) {
+            printk("ERR ENABLE_FAILED\n");   // axis_enable already called safe_trigger()
+            return -1;
+        }
+        k_msleep(100);   // DELAYED TORQUE: wait for the torque to ramp up before moving
+        printk("OK ENABLED\n");
+
+
+*/
+
+
+        axis_move(axis, steps, dir, 1000);
         printk("OK JOG\n");
         return 0;
     }

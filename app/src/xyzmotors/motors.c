@@ -28,43 +28,47 @@
 #define CTRL1_DEFAULT   0x0F   /* TOFF=19us, DECAY=smart tune ripple control (datasheet defaults) */
 #define EN_OUT_BIT      0x80  
 
-#define MICROSTEP_1_4 0x04
+//#define MICROSTEP_1_4 0x04
+#define FULL_STEP     0x00   // MICROSTEP_MODE 0000b = full step, 100% current
 #define EN_AUTO_BIT 0x01
 
-/* 
-Z AXIS 
+
+//Z AXIS 
 #define DRV_REG_CTRL11   0x0E   // TRQ_DAC: the current dial (0-255)
 #define DRV_REG_CTRL13   0x10   // VREF_INT_EN lives in bit 1
-#define TRQ_DAC_VALUE    0xC9  
+#define TRQ_DAC_VALUE    0x70  
 #define DRV_REG_CTRL10   0x0D   // ISTSL: holding current
 #define ISTSL_VALUE      TRQ_DAC_VALUE   // same as moving current (for now)
 #define CTRL13_VREF_INT  0x12   // internal 3.3V reference on (bit 1), rest at default
 
 
-//TRQ_DAC_VALUE for Z: 0xC9
+//TRQ_DAC_VALUE for Z: 0xC9, 0x6B
 
 // TRQ_DAC_VALUE FOR X: 0xB4, 0x80, 0x20
 
-*/
+/*
 // VREF / current
 #define DRV_REG_CTRL11   0x0E   // TRQ_DAC: the current dial (0-255)
 #define DRV_REG_CTRL13   0x10   // VREF_INT_EN lives in bit 1
-#define TRQ_DAC_VALUE    0x35
-//#define TRQ_DAC_VALUE    0x97 
+#define TRQ_DAC_VALUE    0x13   // boot current ~0.78 A (start of the ramp in main.c)
+//#define TRQ_DAC_VALUE    0x35   // normal current ~2.11 A
+//#define TRQ_DAC_VALUE    0x09   // SOFT START boot current: ~0.39 A (DDV: 10 A * (code+1)/256)
+//#define TRQ_DAC_VALUE    0x97
 #define DRV_REG_CTRL10   0x0D   // ISTSL: holding current
 #define ISTSL_VALUE      TRQ_DAC_VALUE   // same as moving current (for now)
 #define CTRL13_VREF_INT  0x12   // internal 3.3V reference on (bit 1), rest at default
 
-/* SOFT START: boot at TRQ_DAC_VALUE, then main.c calls axis_torque_full()
-   ~1 s later to raise the moving current to TRQ_DAC_FULL */
-#define TRQ_DAC_FULL     0x64
-
+// SOFT START (commented out): boot at TRQ_DAC_VALUE, then main.c calls axis_torque_full()
+//   ~1 s later to raise the moving current to TRQ_DAC_FULL
+// #define TRQ_DAC_FULL     0x13   // ~0.78 A full-scale (DDV)
+*/
 
 /*
     motor --> 200 full steps per rev x microstepping ( to match the uh dm542t dip switches)
 */
 #define FULL_STEPS_PER_REV 200 
-#define MICROSTEPS 4
+//#define MICROSTEPS 4
+#define MICROSTEPS 1   // full step
 #define STEPS_PER_REV (FULL_STEPS_PER_REV * MICROSTEPS)
 
 
@@ -124,8 +128,9 @@ static int drv_configure(const struct axis *axis) {
 
     uint8_t value;
 
-    // set the microstepping to 1/4
-    if (drv_write_reg(axis, DRV_REG_CTRL2, MICROSTEP_1_4) != 0) {
+    // set the stepping to full step
+    // if (drv_write_reg(axis, DRV_REG_CTRL2, MICROSTEP_1_4) != 0) {   // 1/4 microstep
+    if (drv_write_reg(axis, DRV_REG_CTRL2, FULL_STEP) != 0) {   // full step
         printk("ERROR! %s axis failed to set microstepping \n", axis->name);
         return -1;
     }
@@ -328,7 +333,8 @@ int axis_enable(const struct axis *axis) {
     return 0;
 };
 
-/* SOFT START: bump the current from TRQ_DAC_VALUE up to TRQ_DAC_FULL */
+/* ===== SOFT START (commented out) =====
+   bump the current from TRQ_DAC_VALUE up to TRQ_DAC_FULL
 int axis_torque_full(const struct axis *axis) {
     uint8_t value;
 
@@ -341,6 +347,24 @@ int axis_torque_full(const struct axis *axis) {
     }
 
     printk("%s axis current 0x%02X -> 0x%02X\n", axis->name, TRQ_DAC_VALUE, TRQ_DAC_FULL);
+    return 0;
+}
+===== END SOFT START ===== */
+
+/* set the moving current to any TRQ_DAC code (DDV: I = 10 A * (code+1)/256)
+   and read it back. used by the current ramp in main.c */
+int axis_set_torque(const struct axis *axis, uint8_t code) {
+    uint8_t value;
+
+    drv_write_reg(axis, DRV_REG_CTRL11, code);
+    drv_read_reg(axis, DRV_REG_CTRL11, &value);
+    if (value != code) {
+        printk("ERROR! %s torque readback 0x%02X (want 0x%02X)\n", axis->name, value, code);
+        safe_trigger();
+        return -1;
+    }
+
+    printk("%s axis current 0x%02X (~%d mA)\n", axis->name, code, (10000 * (code + 1)) / 256);
     return 0;
 }
 
@@ -433,7 +457,7 @@ int axis_enable_debug(const struct axis *axis)
     drv_read_reg(axis, DRV_REG_CTRL1, &value);
     printk("[diag]   CTRL1=0x%02X (want 0x%02X)\n", value, CTRL1_DEFAULT | EN_OUT_BIT);
     drv_read_reg(axis, DRV_REG_CTRL2, &value);
-    printk("[diag]   CTRL2=0x%02X (want 0x%02X)\n", value, MICROSTEP_1_4);
+    printk("[diag]   CTRL2=0x%02X (want 0x%02X)\n", value, FULL_STEP);
     drv_read_reg(axis, DRV_REG_CTRL11, &value);
     printk("[diag]   CTRL11=0x%02X (want 0x%02X)\n", value, TRQ_DAC_VALUE);
     drv_read_reg(axis, DRV_REG_CTRL13, &value);

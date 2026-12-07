@@ -178,13 +178,89 @@ int main(void)
 
     // k_msleep(100000);   // DELAYED TORQUE: old 100 s wait, replaced by the timer below
     //axis_setup(&x_axis);
-    axis_setup(&x_axis);
-    //axis_setup(&z_axis);
+    //axis_setup(&x_axis);
+    axis_setup(&z_axis);
+    k_msleep(100);   // DELAYED TORQUE: old 100 s wait, replaced by the timer below
 
-    motor_power();
-    k_msleep(500);
-    axis_enable(&x_axis);
-    //axis_move(&x_axis, 5000, 1, 1000);  //move 2 rev direciton 1 in 500us steps
+    motor_power();   // power up the motors (MOTION_EN + ARM)
+
+    /* 
+    k_msleep(100000);
+
+    if (axis_setup(&z_axis) != 0) {
+        printk("STOPPING: motor power failed (e-stop / arm), see ERROR above\n");
+        return 0;
+    }
+    
+    */
+    
+    k_msleep(10000);
+    axis_enable(&z_axis);   // wake up the driver, configure it, and turn on the coils
+    printk("Z axis enabled, waiting for app to connect...\n");
+    k_msleep(100);
+
+
+//     /* ===== CURRENT RAMP =====
+//        go through the list below, one value every RAMP_STEP_MS.
+//        current = 10 A * (code + 1) / 256   (DRV8462 DDV, internal 3.3 V ref)
+//        add, remove or reorder values in the list to change the ramp. */
+//     #define RAMP_STEP_MS  100
+//     static const uint8_t ramp_currents[] = {
+//         0x30,   // 1.914 A
+//         0x40,
+//         0x48,   // 2.500 A
+//         0x50,   // 3.164 A 
+//         0x60,   // 3.846 A
+//     };
+//     printk("[ramp] start: %d steps, %d ms each (PSU set to 24 V / 1 A limit)\n",
+//            (int)ARRAY_SIZE(ramp_currents), RAMP_STEP_MS);
+// 
+//     for (size_t i = 0; i < ARRAY_SIZE(ramp_currents); i++) {
+//         uint8_t code = ramp_currents[i];
+//         int ma = (10000 * (code + 1)) / 256;     // driver full-scale coil current, not PSU current
+// 
+//         printk("[ramp] step %d/%d: TRQ_DAC 0x%02X -> %d.%03d A coil full-scale\n",
+//                (int)i + 1, (int)ARRAY_SIZE(ramp_currents), code, ma / 1000, ma % 1000);
+// 
+//         if (axis_set_torque(&x_axis, code) != 0) {
+//             printk("[ramp] FAILED at 0x%02X, motors off\n", code);
+//             return 0;          // readback failed, safe_trigger() already shut the motors off
+//         }
+//         k_msleep(RAMP_STEP_MS);
+//     }
+// 
+//     int last_ma = (10000 * (ramp_currents[ARRAY_SIZE(ramp_currents) - 1] + 1)) / 256;
+//     printk("[ramp] done, holding at %d.%03d A coil full-scale\n", last_ma / 1000, last_ma % 1000);
+//     /* ===== END CURRENT RAMP ===== */
+
+    /* ===== X MOVE (timed) =====
+       spin X at the boot current (TRQ_DAC_VALUE in motors.c) for SPIN_TIME_MS,
+       direction 1, then stop.
+       800 steps = 1 rev at 1/4 microstep, 1500 us/step -> 1.2 s per rev.
+       it finishes the rev it's on, so it can run up to ~1.2 s past SPIN_TIME_MS. */
+
+/* 
+    #define SPIN_TIME_MS          30000   // how long to spin
+    #define MOVE_STEPS_PER_CHUNK  800
+    #define MOVE_INTERVAL_US      1500
+    printk("[move] X: spinning %d s, dir 1, %d us/step\n",
+           SPIN_TIME_MS / 1000, MOVE_INTERVAL_US);
+
+    int64_t spin_end = k_uptime_get() + SPIN_TIME_MS;
+    uint32_t revs = 0;
+    while (k_uptime_get() < spin_end) {
+        axis_move(&x_axis, MOVE_STEPS_PER_CHUNK, 1, MOVE_INTERVAL_US);
+        revs++;
+        if (revs % 10 == 0) {
+            printk("[move] X: %u rev\n", revs);   // heartbeat every 10 rev
+        }
+        k_yield();          // let other threads run between revs, no pause
+    }
+    printk("[move] X: stopped after %u rev\n", revs);
+*/
+    // (ramp off) no need to drop the current back down, it never went up
+    // axis_set_torque(&x_axis, 0x13);   // 0.781 A
+    /* ===== END X MOVE ===== */
     //k_msleep(500);
     //k_msleep(500);
     //axis_enable(&x_axis);
@@ -194,31 +270,31 @@ int main(void)
 
     jog_serial_init();
 
-    /* ===== SOFT START (commented out) =====
-       everything is configured and the y coils are on at the low current.
-       open the app now. after TORQUE_DELAY_MS the loop below raises the
-       current to TRQ_DAC_VALUE once.
+    /* ===== SOFT START =====
+       everything is configured and the x coils are on at the low current
+       (TRQ_DAC_VALUE). open the app now. after TORQUE_DELAY_MS the loop below
+       raises the current to TRQ_DAC_FULL once. 
     #define TORQUE_DELAY_MS 60000            // 60 s, change this to whatever
     int64_t torque_full_at = k_uptime_get() + TORQUE_DELAY_MS;
     bool torque_full = false;
     printk("configured. full current in %d s\n", TORQUE_DELAY_MS / 1000);
-    ===== END SOFT START ===== 
 
     while (true) {
-        /* ===== SOFT START (commented out) =====
         if (!torque_full && k_uptime_get() >= torque_full_at) {
-            axis_torque_full(&y_axis);
+            axis_torque_full(&x_axis);
             torque_full = true;
         }
-        ===== END SOFT START ===== 
 
         jog_serial_poll();      // handle a command from the app, if one arrived
         k_msleep(10);
     }
     */
-   while (true) {
+
+    while (true) {
+
         jog_serial_poll();      // handle a command from the app, if one arrived
         k_msleep(10);
     }
+
 
 }
