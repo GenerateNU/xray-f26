@@ -32,6 +32,7 @@
 #define FULL_STEP     0x00   // MICROSTEP_MODE 0000b = full step, 100% current
 #define EN_AUTO_BIT 0x01
 
+/* 
 
 //Z AXIS 
 #define DRV_REG_CTRL11   0x0E   // TRQ_DAC: the current dial (0-255)
@@ -41,27 +42,31 @@
 #define ISTSL_VALUE      TRQ_DAC_VALUE   // same as moving current (for now)
 #define CTRL13_VREF_INT  0x12   // internal 3.3V reference on (bit 1), rest at default
 
+*/
 
 //TRQ_DAC_VALUE for Z: 0xC9, 0x6B
 
 // TRQ_DAC_VALUE FOR X: 0xB4, 0x80, 0x20
 
-/*
+
 // VREF / current
 #define DRV_REG_CTRL11   0x0E   // TRQ_DAC: the current dial (0-255)
 #define DRV_REG_CTRL13   0x10   // VREF_INT_EN lives in bit 1
-#define TRQ_DAC_VALUE    0x13   // boot current ~0.78 A (start of the ramp in main.c)
+#define TRQ_DAC_VALUE    0x50   // boot current ~0.78 A (start of the ramp in main.c)
 //#define TRQ_DAC_VALUE    0x35   // normal current ~2.11 A
 //#define TRQ_DAC_VALUE    0x09   // SOFT START boot current: ~0.39 A (DDV: 10 A * (code+1)/256)
 //#define TRQ_DAC_VALUE    0x97
 #define DRV_REG_CTRL10   0x0D   // ISTSL: holding current
 #define ISTSL_VALUE      TRQ_DAC_VALUE   // same as moving current (for now)
 #define CTRL13_VREF_INT  0x12   // internal 3.3V reference on (bit 1), rest at default
+/* 
 
+
+*/
 // SOFT START (commented out): boot at TRQ_DAC_VALUE, then main.c calls axis_torque_full()
 //   ~1 s later to raise the moving current to TRQ_DAC_FULL
 // #define TRQ_DAC_FULL     0x13   // ~0.78 A full-scale (DDV)
-*/
+
 
 /*
     motor --> 200 full steps per rev x microstepping ( to match the uh dm542t dip switches)

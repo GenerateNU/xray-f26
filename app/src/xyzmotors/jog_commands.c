@@ -84,8 +84,8 @@ int motor_command(const char *line) {
 
 */
 
-
-        axis_move(axis, steps, dir, 1000);
+        //30,000 us into rpm is 10 rpm
+        axis_move(axis, steps, dir, 30000);
         printk("OK JOG\n");
         return 0;
     }
