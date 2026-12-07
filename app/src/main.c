@@ -178,8 +178,9 @@ int main(void)
 
     // k_msleep(100000);   // DELAYED TORQUE: old 100 s wait, replaced by the timer below
     //axis_setup(&x_axis);
-    //axis_setup(&x_axis);
     axis_setup(&y_axis);
+    axis_setup(&x_axis);
+    axis_setup(&z_axis);
     k_msleep(100);   // DELAYED TORQUE: old 100 s wait, replaced by the timer below
 
     motor_power();   // power up the motors (MOTION_EN + ARM)
@@ -194,8 +195,8 @@ int main(void)
     
     */
     
-    k_msleep(10000);
-    axis_enable(&y_axis);   // wake up the driver, configure it, and turn on the coils
+    //k_msleep(10000);
+    //axis_enable(&y_axis);   // wake up the driver, configure it, and turn on the coils
     printk("y axis enabled, waiting for app to connect...\n");
     k_msleep(100);
 
