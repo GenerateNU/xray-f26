@@ -36,6 +36,24 @@ static void reply_face(const char *what, int face) {
 
 #define AUTO_HOME_ON_BOOT  0     // 0 = start in IDLE (first bring-up), 1 = home at boot (normal)
 
+/* SKIP_HOMING (single-face bring-up): 1 = never run home_all().
+   - the board counts as homed from boot, so SCAN is accepted
+   - HOME just powers up + replies HOMED, no motion
+   - a SCAN starts from wherever the gantry is right now: JOG to the face's
+     start corner first. (that spot is taken as face->start_pos, so travel_to()
+     doesn't move, and the raster runs from there)
+   limit switches + e-stop still stop everything. set back to 0 once homing is tested. */
+#define SKIP_HOMING        1
+
+#if SKIP_HOMING
+/* "you are at this face's start corner": travel_to() then has nothing to do */
+static void assume_at_face_start(const struct face *f) {
+    for (int a = 0; a < AXIS_COUNT; a++) {
+        stepgen_set_position(a, f->start_pos[a]);
+    }
+}
+#endif
+
 /* ---- POWER-UP PACING: don't slam everything on at once ----
    (the per-axis stagger + rail settle delays live in power_up(), motors.c) */
 #define BOOT_STEP_DELAY_MS     100   // pause between each boot stage (pins settle, logs readable)
@@ -135,7 +153,7 @@ int main(void)
     }
 
     enum main_state state = AUTO_HOME_ON_BOOT ? STATE_HOMING : STATE_IDLE;
-    bool homed = false;                     // can't scan until this is true
+    bool homed = SKIP_HOMING;               // can't scan until this is true (SKIP_HOMING: pretend we are)
     int face = 0, threshold = 0;            // the scan the app asked for
     int64_t done_since = 0;                 // when the last task finished (for the 2 min timeout)
     bool error_handled = false;             // only shut down once per error
@@ -151,7 +169,12 @@ int main(void)
 
     <EXIT WHEN> HOMING SUCCESS --> CASE IDLE
 */
+#if SKIP_HOMING
+            printk("SKIP_HOMING: not moving, current spot is home\n");
+            if (true) {
+#else
             if (home_all() == 0) {
+#endif
                 homed = true;
                 printk("HOMED\n");
                 serial_conn_reply(MSG_HOMED);           // tell the app: safe to send SCAN now
@@ -213,6 +236,10 @@ int main(void)
     <EXIT WHEN> all motion commands are executed --> CASE TASK COMPLETED
 */
             reply_face(MSG_FACE_START, face);                     // tell the app: starting this face
+
+#if SKIP_HOMING
+            assume_at_face_start(face_get(face));                 // scan from right here (no travel)
+#endif
 
             int r = motion_planner_scan(face_get(face));          // STOP still works inside!
 

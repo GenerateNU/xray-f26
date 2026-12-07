@@ -27,14 +27,14 @@ static const struct face face_table[5] = {
     {   // face 1: top (sweep X, step over Y)
         .sweep_axis = AXIS_X, .step_axis = AXIS_Y,
         .sweep_steps = 6000,  .row_spacing = 200,  .rows = 3,
-        .start_dir = 1,       .step_dir = 1,
+        .start_dir = 0,       .step_dir = 1,    // X: 0 = right, 1 = left. starts at the LEFT corner, so sweep right first
         .sweep_interval_us = 3142, .step_interval_us = 3142,
         .start_pos = { 1000, 1000, 0 },     // TODO: real corner (needs the face sizes + standoff)
     },
     {   // face 2: front (sweep X, step over Z)
         .sweep_axis = AXIS_X, .step_axis = AXIS_Z,
         .sweep_steps = 6000,  .row_spacing = 4700, .rows = 3,   // 4700 Z steps ≈ 15.6 mm
-        .start_dir = 1,       .step_dir = 1,
+        .start_dir = 0,       .step_dir = 1,    // X: sweep right first (from the left corner)
         .sweep_interval_us = 3142, .step_interval_us = 1000,    // Z slow for testing
         .start_pos = { 1000, 1000, 0 },     // TODO: real corner (needs the face sizes + standoff)
     },
@@ -48,7 +48,7 @@ static const struct face face_table[5] = {
     {   // face 4: back (sweep X, step over Z)
         .sweep_axis = AXIS_X, .step_axis = AXIS_Z,
         .sweep_steps = 6000,  .row_spacing = 4700, .rows = 3,
-        .start_dir = 1,       .step_dir = 1,
+        .start_dir = 0,       .step_dir = 1,    // X: sweep right first (from the left corner)
         .sweep_interval_us = 3142, .step_interval_us = 1000,
         .start_pos = { 1000, 1000, 0 },     // TODO: real corner (needs the face sizes + standoff)
     },
