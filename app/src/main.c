@@ -294,6 +294,7 @@ int main(void)
     while (true) {
 
         jog_serial_poll();      // handle a command from the app, if one arrived
+        motors_idle_tick();     // X/Y idle for 1 s? turn them off (Z holds at reduced current)
         k_msleep(10);
     }
 

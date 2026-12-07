@@ -83,10 +83,14 @@ int motor_command(const char *line) {
 
 
 */
-        axis_enable(axis);   // enable the motor right before we move it
-        //7500 us into rpm is 10 rpm
-        // 15000 us into rpm is 5 rpm
+        // enable the motor right before we move it (only if it's off)
+        if (axis_wake(axis) != 0) {
+            printk("ERR ENABLE_FAILED\n");   // axis_enable already called safe_trigger()
+            return -1;                       // app gets ERR, not a fake OK
+        }
+        // full step: 1500 us/step = 200 rpm
         axis_move(axis, steps, dir, 1500);
+        axis_mark_moved(axis);               // idle timer starts now
         printk("OK JOG\n");
         return 0;
 

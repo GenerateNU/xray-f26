@@ -59,7 +59,19 @@
 #define DRV_REG_CTRL10   0x0D   // ISTSL: holding current
 #define ISTSL_VALUE      TRQ_DAC_VALUE   // same as moving current (for now)
 #define CTRL13_VREF_INT  0x12   // internal 3.3V reference on (bit 1), rest at default
-/* 
+
+/* ===== IDLE POWER (option C) =====
+   X/Y: fully released (ENA low, 0 coil current) after IDLE_RELEASE_MS with no move.
+        the next jog turns them back on. CAREFUL: released = can be pushed by hand.
+   Z:   never released (carries the sensor, gravity). instead the driver's standstill
+        current reduction drops it to Z_HOLD_VALUE (~70% of run) on its own
+        ~64 ms after the last step (TSTSL_DLY default in CTRL13). values from TRQDAC.md */
+#define IDLE_RELEASE_MS  1000                          // longer than the app's 300 ms hold-repeat gap
+#define WAKE_SETTLE_MS   10                            // after turning an axis on: let the current build
+#define DRV_REG_CTRL12   0x0F                          // EN_STSL lives in bit 7
+#define CTRL12_STSL_ON   0xA0                          // EN_STSL = 1, rest at default (0x20)
+#define Z_HOLD_VALUE     ((TRQ_DAC_VALUE * 7) / 10)    // Z holding current, ~70% of TRQ_DAC_VALUE
+/*
 
 
 */
@@ -143,7 +155,18 @@ static int drv_configure(const struct axis *axis) {
 
     drv_write_reg(axis, DRV_REG_CTRL11, TRQ_DAC_VALUE);    // 1. set the current
     // drv_write_reg(axis, DRV_REG_CTRL11, TRQ_DAC_START);    // SOFT START: 1. set the current (low for now)
-    drv_write_reg(axis, DRV_REG_CTRL10, ISTSL_VALUE);      // holding current (same for now)
+    if (axis == &z_axis) {
+        // Z: hold at ~70% when stopped (driver does the drop on its own)
+        drv_write_reg(axis, DRV_REG_CTRL10, Z_HOLD_VALUE);
+        drv_write_reg(axis, DRV_REG_CTRL12, CTRL12_STSL_ON);
+        drv_read_reg(axis, DRV_REG_CTRL12, &value);
+        if (value != CTRL12_STSL_ON) {
+            printk("WARNING! Z standstill reduction readback 0x%02X (want 0x%02X)\n",
+                   value, CTRL12_STSL_ON);       // not fatal: Z just holds at full current
+        }
+    } else {
+        drv_write_reg(axis, DRV_REG_CTRL10, ISTSL_VALUE);  // X/Y: unused (they get released instead)
+    }
     drv_write_reg(axis, DRV_REG_CTRL13, CTRL13_VREF_INT);  // 2. turn on the internal reference
 
     printk("%s axis is configured \n", axis->name);
@@ -184,6 +207,17 @@ const struct axis z_axis = {
     .spi = SPI_DT_SPEC_GET(DT_NODELABEL(driver_z), DRI_SPI_SET),
 };
 
+/* which axes are on right now, and when each one last moved (for the idle release) */
+static bool    outputs_on[3]   = { false, false, false };          // X, Y, Z
+static int64_t last_move_ms[3] = { 0, 0, 0 };
+static const bool release_when_idle[3] = { true, true, false };    // Z stays on (gravity)
+
+static int axis_index(const struct axis *axis) {
+    if (axis == &x_axis) return 0;
+    if (axis == &y_axis) return 1;
+    return 2;
+}
+
 void safe_trigger(void) {
 
     const struct axis *axes[] = { &x_axis, &y_axis, &z_axis };
@@ -191,6 +225,7 @@ void safe_trigger(void) {
     // 1. driver outputs off (instant, hardware)
     for (int i = 0; i < 3; i++) {
         gpio_pin_set_dt(&axes[i]->ena, 0);
+        outputs_on[i] = false;          // next jog has to enable it again (full checks)
     }
 
     gpio_pin_set_dt(&motion_en, 0);
@@ -337,6 +372,45 @@ int axis_enable(const struct axis *axis) {
     printk("%s axis is enabled \n", axis->name);
     return 0;
 };
+
+/* turn an axis on ONLY when a move needs it. already on? nothing to do.
+   off? full axis_enable() (config + fault/readback checks), then let the current build.
+   returns -1 if it couldn't be enabled (axis_enable already called safe_trigger) */
+int axis_wake(const struct axis *axis) {
+    int i = axis_index(axis);
+
+    if (outputs_on[i]) {
+        return 0;
+    }
+    if (axis_enable(axis) != 0) {
+        return -1;
+    }
+    outputs_on[i] = true;
+    last_move_ms[i] = k_uptime_get();
+    k_msleep(WAKE_SETTLE_MS);
+    return 0;
+}
+
+/* call right after a move finishes: restarts that axis's idle timer */
+void axis_mark_moved(const struct axis *axis) {
+    last_move_ms[axis_index(axis)] = k_uptime_get();
+}
+
+/* call every main loop: X/Y that haven't moved for IDLE_RELEASE_MS get turned off.
+   Z is never released here (it holds at Z_HOLD_VALUE instead) */
+void motors_idle_tick(void) {
+    const struct axis *axes[] = { &x_axis, &y_axis, &z_axis };
+    int64_t now = k_uptime_get();
+
+    for (int i = 0; i < 3; i++) {
+        if (release_when_idle[i] && outputs_on[i] && now - last_move_ms[i] > IDLE_RELEASE_MS) {
+            gpio_pin_set_dt(&axes[i]->ena, 0);                       // coil current off
+            drv_write_reg(axes[i], DRV_REG_CTRL1, CTRL1_DEFAULT);    // EN_OUT off too
+            outputs_on[i] = false;
+            printk("%s axis released (idle)\n", axes[i]->name);
+        }
+    }
+}
 
 /* ===== SOFT START (commented out) =====
    bump the current from TRQ_DAC_VALUE up to TRQ_DAC_FULL
