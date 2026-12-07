@@ -6,6 +6,7 @@
 #include <zephyr/drivers/spi.h>
 
 #include "stepgen.h"
+#include "motor_limit.h"    // estop_clear()
 
 /*
     This is for the DM542T timing: 
@@ -356,11 +357,30 @@ int power_up(void) {
         k_msleep(AXIS_STAGGER_MS);
     }
 
+    // power-up takes ~1 s. was the e-stop hit (or did the latch drop) in that time?
+    // (the e-stop ISR ignores presses while !powered, so check the pins directly here)
+    if (!motors_hw_ok()) {
+        printk("ERROR! e-stop / arm latch dropped during power-up\n");
+        safe_trigger();
+        return -1;
+    }
+
+    estop_clear();                          // button checked released: forget older flags
+                                            // (e.g. from our own safe_trigger dropping MOTION_EN)
     powered = true;
     for (int i = 0; i < 3; i++) {
         outputs_on[i] = true;               // axis_enable() left every ENA pin high
     }
     return 0;
+}
+
+/* LIVE hardware check (schematic: ESTOP_STATUS = PA7, ARMED_STATUS = PC4).
+   ESTOP_STATUS high = e-stop released (and MOTION_EN on).
+   ARMED_STATUS high = the U6 power latch is on.
+   false = the motors have NO power in hardware, whatever the firmware thinks. */
+bool motors_hw_ok(void) {
+    return gpio_pin_get_dt(&estop_status) == 1 &&
+           gpio_pin_get_dt(&arm_status) == 1;
 }
 
 

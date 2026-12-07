@@ -34,6 +34,7 @@ void safe_trigger(void);              // all motors off (also clears motors_powe
 
 int  power_up(void);                  // motor power + enable X, Y, Z (paced). 0 = all on
 bool motors_powered(void);            // true between a good power_up() and the next safe_trigger()
+bool motors_hw_ok(void);              // live pins: e-stop released AND power latch armed
 
 int  motors_wake(void);               // ENA high on any released axis (before a move). 0 = ready
 void motors_rest(void);               // ENA low on axes allowed to release when idle (not Z)

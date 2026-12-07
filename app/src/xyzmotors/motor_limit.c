@@ -65,6 +65,12 @@ static struct gpio_callback estop_cb;
 static volatile bool estop_hit = false;
 
 static void estop_isr(const struct device *dev, struct gpio_callback *cb, uint32_t pins) {
+    // safe_trigger() turning MOTION_EN off ALSO pulls ESTOP_STATUS low (no permission = "not OK").
+    // that's our own shutdown, not the button: ignore it. safe_trigger() clears "powered"
+    // BEFORE it drops MOTION_EN, so this check catches it. (power_up re-checks the pins itself.)
+    if (!motors_powered()) {
+        return;
+    }
     motion_planner_stop();                  // stop pulsing + end any scan
     estop_hit = true;        // tell main
 }

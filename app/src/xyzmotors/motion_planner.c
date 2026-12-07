@@ -88,7 +88,7 @@ int motion_planner_jog(enum axis_id axis, int dir, uint32_t steps) {
 
 /* anything that means "don't move": STOP/PAUSE/CANCEL, e-stop, or the drivers are off */
 static bool must_not_move(void) {
-    return stop_requested || estop_triggered() || !motors_powered();
+    return stop_requested || estop_triggered() || !motors_powered() || !motors_hw_ok();
 }
 
 static int run_move_and_wait(const struct move *move) {

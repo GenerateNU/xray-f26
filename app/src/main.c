@@ -63,7 +63,9 @@ static bool any_driver_fault(void) {
    nFAULT only counts while powered: with motor power cut (after a STOP) the drivers can
    report undervoltage, which isn't a real fault */
 static bool critical_problem(void) {
-    return (motors_powered() && any_driver_fault()) || limit_any_hit() || estop_triggered();
+    // !motors_hw_ok(): e-stop pressed or power latch dropped, even if the ISR edge was missed
+    return (motors_powered() && (any_driver_fault() || !motors_hw_ok())) ||
+           limit_any_hit() || estop_triggered();
 }
 
 /* app asked to HOME. after a STOP the drivers are off: turn them back on first */
