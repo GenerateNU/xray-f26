@@ -321,8 +321,9 @@ int axis_enable(const struct axis *axis) {
     }
 
 
-    gpio_pin_set_dt(&axis->ena, 1); // ENABLE MOTOR physcial wire from STM 32--ENable pin on driver
-    drv_write_reg(axis, 0x04, 0x8F);    //EN_OUT on (aka a switch inside the chip)
+    // ENA pin stays LOW here: no coil current. only motors_wake() sets ENA high, right
+    // before a move that uses this axis. (none of the checks below need current flowing)
+    drv_write_reg(axis, 0x04, 0x8F);    //EN_OUT on (aka a switch inside the chip; ENA still gates it)
 
     uint8_t value;
 
@@ -355,7 +356,7 @@ int axis_enable(const struct axis *axis) {
     }        // bit 7 = any fault
 
     
-    printk("%s axis is enabled \n", axis->name);
+    printk("%s axis is configured + checked (coils off) \n", axis->name);
     return 0;
 };
 
@@ -373,6 +374,9 @@ int power_up(void) {
         if (axis_enable(axes[i]) != 0) {
             return -1;                      // axis_enable() already called safe_trigger()
         }
+        // configured + fault-checked, but no coil current until a move needs this axis
+        // (motors_wake turns it on). axis_enable never sets ENA high; this is just belt + braces
+        gpio_pin_set_dt(&axes[i]->ena, 0);
         k_msleep(AXIS_STAGGER_MS);
     }
 
@@ -388,7 +392,7 @@ int power_up(void) {
                                             // (e.g. from our own safe_trigger dropping MOTION_EN)
     powered = true;
     for (int i = 0; i < 3; i++) {
-        outputs_on[i] = true;               // axis_enable() left every ENA pin high
+        outputs_on[i] = false;              // all coils off: each axis turns on when it moves
     }
     return 0;
 }
@@ -419,22 +423,24 @@ static const bool release_when_idle[3] = { true, true, false };   // X, Y, Z
 
 #define WAKE_SETTLE_MS  10      // after ENA high: let the coil current come up before stepping
 
-int motors_wake(void) {
+/* turn on ONLY the axes in axis_mask (bit 0 = X, bit 1 = Y, bit 2 = Z) before a move.
+   axes not in the mask are left as they are (off stays off) */
+int motors_wake(uint8_t axis_mask) {
     if (!powered) {
         return -1;                          // power is off: needs power_up() (HOME), not a wake
     }
 
     const struct axis *axes[] = { &x_axis, &y_axis, &z_axis };
-    bool woke_any = false;
+    uint8_t woke = 0;
 
     for (int i = 0; i < 3; i++) {
-        if (!outputs_on[i]) {
+        if ((axis_mask & BIT(i)) && !outputs_on[i]) {
             gpio_pin_set_dt(&axes[i]->ena, 1);
             outputs_on[i] = true;
-            woke_any = true;
+            woke |= BIT(i);
         }
     }
-    if (!woke_any) {
+    if (!woke) {
         return 0;                           // already awake: no delay
     }
 
@@ -442,7 +448,7 @@ int motors_wake(void) {
 
     // a driver that faults when its outputs come back on = critical
     for (int i = 0; i < 3; i++) {
-        if (gpio_pin_get_dt(&axes[i]->nfault) == 1) {
+        if ((woke & BIT(i)) && gpio_pin_get_dt(&axes[i]->nfault) == 1) {
             printk("ERROR! %s axis fault on wake\n", axes[i]->name);
             safe_trigger();
             return -1;
@@ -451,14 +457,24 @@ int motors_wake(void) {
     return 0;
 }
 
-void motors_rest(void) {
+/* turn ONE axis off (ENA low), if it's allowed to be released (not Z) */
+void motors_rest_axis(int axis_index) {
     const struct axis *axes[] = { &x_axis, &y_axis, &z_axis };
 
+    if (axis_index < 0 || axis_index >= 3) {
+        return;
+    }
+    if (release_when_idle[axis_index] && outputs_on[axis_index]) {
+        gpio_pin_set_dt(&axes[axis_index]->ena, 0);
+        outputs_on[axis_index] = false;
+        printk("%s axis released (idle)\n", axes[axis_index]->name);
+    }
+}
+
+/* turn off every axis that's allowed to be released */
+void motors_rest(void) {
     for (int i = 0; i < 3; i++) {
-        if (release_when_idle[i] && outputs_on[i]) {
-            gpio_pin_set_dt(&axes[i]->ena, 0);
-            outputs_on[i] = false;
-        }
+        motors_rest_axis(i);
     }
 }
 

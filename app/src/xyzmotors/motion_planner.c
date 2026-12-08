@@ -14,36 +14,67 @@
 static volatile bool stop_requested = false;
 static volatile bool scanning = false;
 
-/* motors release this long after the last move ends.
-   must be longer than any pause INSIDE a sequence (homing waits 600 ms between moves),
-   so X/Y stay held for a whole homing / scan and only let go once it's really over */
+/* ON ONLY WHEN NEEDED, PER AXIS:
+   - a move turns on ONLY the axes it steps (motors_wake(mask))
+   - each axis has its own timer: IDLE_RELEASE_MS after ITS last step it's turned off,
+     even mid-scan (e.g. X goes off during a long Z step-over, back on for the next sweep)
+   - Z is never released (gravity): it holds at the reduced standstill current instead
+   must be longer than short pauses inside a sequence (homing waits 600 ms between moves,
+   face 1's Y step-over is ~0.6 s) so an axis isn't toggled off/on for nothing */
 #define IDLE_RELEASE_MS 1000
-static int64_t last_motion_ms = 0;
+static int64_t last_motion_ms[AXIS_COUNT] = { 0, 0, 0 };
+static uint8_t moving_mask = 0;             // which axes the current/last move steps
 
 
 int motion_planner_init(void) {
     return stepgen_init();
 }
 
-/* EVERY move goes through here: drivers on first, then step */
+/* which axes does this move actually step? BIT(0)=X, BIT(1)=Y, BIT(2)=Z */
+static uint8_t move_axes(const struct move *move) {
+    uint8_t mask = 0;
+    for (int a = 0; a < AXIS_COUNT; a++) {
+        if (move->steps[a] > 0) {
+            mask |= BIT(a);
+        }
+    }
+    return mask;
+}
+
+/* EVERY move goes through here: only the axes it uses get turned on, then step */
 static int start_move(const struct move *move) {
-    if (motors_wake() != 0) {
+    uint8_t mask = move_axes(move);
+
+    if (motors_wake(mask) != 0) {
         return -EPERM;                      // power off, or a driver faulted waking up
     }
-    last_motion_ms = k_uptime_get();
+
+    int64_t now = k_uptime_get();
+    for (int a = 0; a < AXIS_COUNT; a++) {
+        if (mask & BIT(a)) {
+            last_motion_ms[a] = now;
+        }
+    }
+    moving_mask = mask;
     return stepgen_start(move);
 }
 
-/* call often from main (every loop). releases the motors once nothing has moved for a while */
+/* call often (main loop, and while waiting on a scan move).
+   turns each axis off once IT hasn't moved for IDLE_RELEASE_MS */
 void motion_planner_idle_tick(void) {
-    int64_t now = k_uptime_get();
-
-    if (motion_planner_busy()) {
-        last_motion_ms = now;               // still moving / mid-scan: keep the timer fresh
-        return;
+    if (!motors_powered()) {
+        return;                             // everything is already off
     }
-    if (motors_powered() && now - last_motion_ms > IDLE_RELEASE_MS) {
-        motors_rest();                      // does nothing if already released
+
+    int64_t now = k_uptime_get();
+    bool busy = stepgen_busy();
+
+    for (int a = 0; a < AXIS_COUNT; a++) {
+        if (busy && (moving_mask & BIT(a))) {
+            last_motion_ms[a] = now;        // stepping right now: keep its timer fresh
+        } else if (now - last_motion_ms[a] > IDLE_RELEASE_MS) {
+            motors_rest_axis(a);            // does nothing if already off (or Z)
+        }
     }
 }
 
@@ -103,6 +134,7 @@ static int run_move_and_wait(const struct move *move) {
 
     while (stepgen_busy()) {        // while the motor is still moving…
         handle_app_command();       // …keep listening, so STOP works mid-scan
+        motion_planner_idle_tick(); // …and turn off axes that aren't in this move anymore
         k_msleep(1);
     }
 

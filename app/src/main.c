@@ -54,6 +54,23 @@ static void assume_at_face_start(const struct face *f) {
 }
 #endif
 
+/* can a SCAN start right now?
+   normal:      only once homed (a STOP clears homed -> app has to HOME again)
+   SKIP_HOMING: homing is fake anyway, so a STOP doesn't matter: if the drivers are
+                off, just power them back up. false only if that fails (e-stop pressed) */
+static bool scan_ready(bool homed) {
+#if SKIP_HOMING
+    (void)homed;
+    if (motors_powered()) {
+        return true;
+    }
+    printk("SKIP_HOMING: drivers off (after STOP?), powering up for the scan\n");
+    return power_up() == 0;
+#else
+    return homed;
+#endif
+}
+
 /* ---- POWER-UP PACING: don't slam everything on at once ----
    (the per-axis stagger + rail settle delays live in power_up(), motors.c) */
 #define BOOT_STEP_DELAY_MS     100   // pause between each boot stage (pins settle, logs readable)
@@ -214,7 +231,7 @@ int main(void)
 
             // did the app ask for a scan?
             if (scan_request_take(&face, &threshold)) {
-                if (!homed) {
+                if (!scan_ready(homed)) {
                     serial_conn_reply("ERR NOT_HOMED\n");
                 } else {
                     state = STATE_TASK;
@@ -285,7 +302,7 @@ int main(void)
             }
 
             if (scan_request_take(&face, &threshold)) {
-                if (!homed) {
+                if (!scan_ready(homed)) {
                     serial_conn_reply("ERR NOT_HOMED\n");
                     state = STATE_IDLE;                                   // stopped in between: HOME first
                 } else {
