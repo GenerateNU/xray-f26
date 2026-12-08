@@ -61,3 +61,20 @@ the 1/4 columns.
 | 19600 / 39200 | X/Y homing approach / slow | 4.0 / 2.0 mm/s X/Y | `homing.c` |
 
 Speeds above are the 1/4-step column (the real speed in both modes, since `STEP_US()` compensates).
+
+## Acceleration ramp
+
+A stepper can't jump from standstill straight to a fast speed; it stalls or buzzes. So any move
+faster than its axis's **start speed** ramps up from the start speed, cruises, and ramps back down
+(`ramp_cfg` in `stepgen.c`, math in `ramp.h`, host test in `testing/ramp_test.c`).
+Moves at the start speed or slower (homing, X/Y sweeps at 3142 us, X/Y travel) run flat, as before.
+Limit-switch / e-stop / STOP / PAUSE still stop instantly (no ramp down).
+
+| axis | start interval (1/4 step) | start speed | accel | time to reach jog speed |
+|---|---:|---:|---:|---:|
+| X / Y | 2000 us | 39 mm/s | 5000 steps/s² (~390 mm/s²) | ~0.3 s to 157 mm/s |
+| Z | 2000 us | 1.7 mm/s | 10000 steps/s² (~33 mm/s²) | ~0.35 s to 12.5 mm/s |
+
+Tuning on the gantry: stalls while speeding up → lower `accel`; stalls on the very first steps →
+raise `start_us`. If it runs clean, raise `accel` first, then try shorter intervals for jog/travel.
+Run current is per axis now (`X_/Y_/Z_TRQ_DAC` in `motors.c`); more current = more torque at speed.

@@ -14,11 +14,19 @@
 
 #define STX_BYTE 0x02                              // for the checksum
 
-static volatile bool scan_requested      = false;
-static volatile int  requested_face      = 0;
-static volatile int  requested_threshold = 0;
+static volatile bool    scan_requested = false;
+static struct scan_job  requested_job;              // only written while scan_requested is false
 
 static volatile bool home_requested = false;
+
+/* set by main every loop (commands_set_gates) */
+static bool scan_ok     = false;    // SCAN may be accepted right now
+static bool job_running = false;    // a scan job is running (scanning or resting between faces)
+
+void commands_set_gates(bool ok, bool running) {
+    scan_ok     = ok;
+    job_running = running;
+}
 
 /* true only while parked in STOP MACHINE (the 60 min "nothing happened" power-down).
    then a JOG may power the drivers back up. after a STOP / e-stop / error it stays false,
@@ -53,8 +61,8 @@ int control_command(const char *line) {
     
 
     if (strcmp(line, "HOME") == 0) {
-        if (motion_planner_busy()) {
-            return -1;                      // don't home mid-move or mid-scan → ERR
+        if (motion_planner_busy() || job_running) {
+            return -1;                      // don't home mid-move or mid-scan (incl. between faces) → ERR
         }
         home_requested = true;            // flag for main
         return 0;                           // → OK
@@ -69,7 +77,7 @@ int control_command(const char *line) {
 
     if (strcmp(line, "CANCEL") == 0) {
         motion_planner_stop();
-        scan_requested = false;      // ← add this
+        scan_requested = false;      
         return 0;
     }
 
@@ -90,31 +98,56 @@ int control_command(const char *line) {
  bool is_scan_command(const char *line) {
         return strncmp(line, "SCAN ", 5) == 0;
     }
-/* SCAN <threshold> <face> <checksum>   e.g. "SCAN 2 5 9" (placeholder format) */
+/* SCAN <threshold> <faces> <checksum>
+   faces = one digit per face, scanned in that order, each face at most once:
+     "SCAN 2 5 9"       one face  (face 5)
+     "SCAN 0 12345 17"  all five faces, 1 then 2 ... then 5
+   checksum = (STX + threshold + every face number) & 0xFF
+   (for one face that's the same as the old single-face SCAN) */
 int scan_command(const char *line) {
-    int threshold, face, checksum;
+    int  threshold, checksum;
+    char faces[MAX_SCAN_FACES + 2];         // +1 to catch "too many faces", +1 for '\0'
 
-    if (sscanf(line, "SCAN %d %d %d", &threshold, &face, &checksum) != 3) {
+    if (sscanf(line, "SCAN %d %6s %d", &threshold, faces, &checksum) != 3) {
         printk("ERR BAD_SCAN_FORMAT\n");
         return -1;
     }
-    if (((STX_BYTE + threshold + face) & 0xFF) != checksum) {
+
+    struct scan_job job = { .count = 0, .threshold = threshold };
+    int  face_sum = 0;
+    bool seen[MAX_SCAN_FACES + 1] = { false };
+
+    for (const char *c = faces; *c != '\0'; c++) {
+        int face = *c - '0';
+        if (*c < '0' || *c > '9' || face_get(face) == NULL) {
+            printk("ERR BAD_FACE\n");       // not a digit, or not face 1-5
+            return -1;
+        }
+        if (seen[face] || job.count >= MAX_SCAN_FACES) {
+            printk("ERR BAD_FACE\n");       // same face twice / more than 5 faces
+            return -1;
+        }
+        seen[face] = true;
+        job.faces[job.count++] = face;
+        face_sum += face;
+    }
+
+    if (((STX_BYTE + threshold + face_sum) & 0xFF) != checksum) {
         printk("ERR BAD_CHECKSUM\n");
         return -1;                          // → NAK
     }
-    if (face_get(face) == NULL) {
-        printk("ERR BAD_FACE\n");
+    if (!scan_ok) {
+        printk("ERR SCAN_NOT_ALLOWED\n");   // homing / error / powered down / already scanning
         return -1;
     }
     if (motion_planner_busy() || scan_requested) {
-        printk("ERR BUSY\n");
+        printk("ERR BUSY\n");               // a JOG is still moving, or a scan is already waiting
         return -1;
     }
 
-    requested_face      = face;
-    requested_threshold = threshold;
-    scan_requested      = true;           // flag for main
-    printk("OK SCAN\n");
+    requested_job  = job;
+    scan_requested = true;                  // flag for main
+    printk("OK SCAN (%d face%s)\n", job.count, job.count == 1 ? "" : "s");
     return 0;                               // → ACK
 }
 
@@ -144,6 +177,11 @@ int jog_command(const char *line) {
         return -1;
     }
 
+    if (job_running) {
+        printk("ERR BUSY (scan running)\n");    // also between faces: a jog would throw off the next face
+        return -1;
+    }
+
     int axis = axis_from_letter(axis_letter);
     if (axis < 0) {
         printk("ERR BAD_AXIS\n");
@@ -168,6 +206,14 @@ int jog_command(const char *line) {
         printk("ERR NOT_POWERED\n");        // drivers off (after STOP / error / e-stop): send HOME
         return -1;
     }
+    if (ret == -EACCES) {
+        printk("ERR INTO_SWITCH\n");        // that axis is sitting on its switch: jog the other way
+        return -1;
+    }
+    if (ret == -EDOM) {
+        printk("ERR SOFT_LIMIT\n");         // homed, and the jog would leave the axis travel
+        return -1;
+    }
     if (ret != 0) {
         printk("ERR JOG_REJECTED (%d)\n", ret);
         return -1;
@@ -177,12 +223,11 @@ int jog_command(const char *line) {
     return 0;
 }
 
-bool scan_request_take(int *face, int *threshold) {
+bool scan_request_take(struct scan_job *job) {
     if (!scan_requested) {
         return false;
     }
-    *face      = requested_face;
-    *threshold = requested_threshold;
+    *job = requested_job;
     scan_requested = false;                 // clear it, so it only runs once
     return true;
 }

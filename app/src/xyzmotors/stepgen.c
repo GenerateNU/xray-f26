@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "motors.h"
 #include "stepgen.h"
+#include "ramp.h"
 
 
 #define TIMER_NODE DT_CHILD(DT_NODELABEL(timers6), counter)
@@ -11,8 +12,36 @@
 #define STEPGEN_MIN_INTERVAL_US 20
 #define STEPGEN_MAX_INTERVAL_US 65535
 
+/* ======================= ACCELERATION (see ramp.h) =======================
+   per axis: the speed it can START at with no ramp, and how hard it may accelerate.
+   a move faster than start_us ramps up from start_us and back down to it at the end.
+   a move at start_us or slower (homing, X/Y sweeps) runs at its speed the whole way, like before.
+   the LEADER axis (most steps) picks the ramp.
+   written for 1/4 step, wrapped in STEP_US()/STEPS() so mm/s and mm/s^2 match in full step.
+   TUNE ON THE GANTRY: stalls when speeding up -> lower accel. stalls on the first step -> raise start_us */
+struct ramp_cfg {
+    uint32_t start_us;      // start / end interval (1/4 step: 2000 us = 500 steps/s)
+    uint32_t accel;         // steps/s^2
+};
+
+static const struct ramp_cfg ramp_cfg[3] = {
+    [AXIS_X] = { .start_us = STEP_US(2000), .accel = STEPS(5000)  },  // starts ~39 mm/s, ~390 mm/s^2
+    [AXIS_Y] = { .start_us = STEP_US(2000), .accel = STEPS(5000)  },  //   jog (157 mm/s) reached in ~0.3 s
+    [AXIS_Z] = { .start_us = STEP_US(2000), .accel = STEPS(10000) },  // starts ~1.7 mm/s, ~33 mm/s^2
+};                                                                     //   Z travel (12.5 mm/s) in ~0.35 s
+
+static struct ramp ramp;                              // the current move's ramp (ISR owns it while busy)
+
 
 static const struct device *timer = DEVICE_DT_GET(TIMER_NODE);
+
+/* timer ticks per us (1 at our 1 MHz prescaler), worked out once in stepgen_init.
+   0 = the timer isn't a whole number of MHz: fall back to counter_us_to_ticks (slow 64-bit math) */
+static uint32_t ticks_per_us = 0;
+
+static uint32_t us_to_ticks(uint32_t us) {
+    return ticks_per_us ? us * ticks_per_us : counter_us_to_ticks(timer, us);
+}
 
 // this means that the axis position is: { 0, 1, 2 } = { X, Y, Z }
 static const struct axis *const axes[3] = { &x_axis, &y_axis, &z_axis };
@@ -60,8 +89,20 @@ static void timer_isr(const struct device *dev, void *user_data) {
     if (beats_done >= leader_steps) {
         counter_stop(timer);            // no more beats
         move_busy = false;              // move. stop. done.
+        return;
     }
 
+    // speed up / slow down: new interval for the NEXT beat.
+    // DONT_RESET: we're right after the rollover, so the counter just keeps counting to the new top
+    if (ramp_next(&ramp, leader_steps - beats_done)) {
+        struct counter_top_cfg top_cfg = {
+            .ticks     = us_to_ticks(ramp_interval_us(&ramp)),
+            .callback  = timer_isr,
+            .user_data = NULL,
+            .flags     = COUNTER_TOP_CFG_DONT_RESET | COUNTER_TOP_CFG_RESET_WHEN_LATE,
+        };
+        counter_set_top_value(timer, &top_cfg);
+    }
 }
 
 int stepgen_init(void) {
@@ -69,6 +110,8 @@ int stepgen_init(void) {
         printk("ERROR! TIMER IS NOT READY\n");
         return -1;
     }
+    uint32_t hz = counter_get_frequency(timer);
+    ticks_per_us = (hz % 1000000u == 0) ? hz / 1000000u : 0;
     return 0;
 }
 
@@ -113,9 +156,11 @@ int stepgen_start(const struct move *move) {
     }
     k_busy_wait(5);                 // DIR setup time (datasheet: >= 200 ns)
 
-    // speed: one beat every interval_us
+    // speed: one beat every interval_us, ramped from the leader's start speed if it's fast
+    ramp_init(&ramp, curr_move.interval_us, ramp_cfg[leader].start_us, ramp_cfg[leader].accel);
+
     struct counter_top_cfg top_cfg = {
-        .ticks     = counter_us_to_ticks(timer, curr_move.interval_us),
+        .ticks     = us_to_ticks(ramp_interval_us(&ramp)),
         .callback  = timer_isr,
         .user_data = NULL,
         .flags     = 0,

@@ -52,18 +52,22 @@ Z AXIS
 // VREF / current
 #define DRV_REG_CTRL11   0x0E   // TRQ_DAC: the current dial (0-255)
 #define DRV_REG_CTRL13   0x10   // VREF_INT_EN lives in bit 1
-#define TRQ_DAC_VALUE    0x60
-//#define TRQ_DAC_VALUE    0x97
 #define DRV_REG_CTRL10   0x0D   // ISTSL: holding current
-#define ISTSL_VALUE      TRQ_DAC_VALUE   // same as moving current (for now)
 #define CTRL13_VREF_INT  0x12   // internal 3.3V reference on (bit 1), rest at default
+
+/* RUN CURRENT PER AXIS (TRQ_DAC, 0-255). more current = more torque at speed, but hotter.
+   history: all axes 0xC9 -> 0x80 -> 0x60 (0a23bad). Z was originally tuned at 0xC9 and
+   carries the sensor through a 30:1 gearbox: if Z stalls when going faster, raise Z first */
+#define X_TRQ_DAC        0x60
+#define Y_TRQ_DAC        0x60
+#define Z_TRQ_DAC        0x60
 
 /* IDLE POWER: X, Y and Z are all fully released when idle (release_when_idle + motors_rest).
    before Z is released (1 s after its last step), the driver's standstill current reduction
    drops it to Z_HOLD_VALUE (~70% of run) ~64 ms after the last step. values from TRQDAC.md */
 #define DRV_REG_CTRL12   0x0F                          // EN_STSL lives in bit 7
 #define CTRL12_STSL_ON   0xA0                          // EN_STSL = 1, rest at default (0x20)
-#define Z_HOLD_VALUE     ((TRQ_DAC_VALUE * 7) / 10)    // Z holding current, ~70% of TRQ_DAC_VALUE
+#define Z_HOLD_VALUE     ((Z_TRQ_DAC * 7) / 10)        // Z holding current, ~70% of Z_TRQ_DAC
 
 
 /*
@@ -100,6 +104,11 @@ static volatile bool powered = false;
 static bool outputs_on[3] = { false, false, false };
 
 bool motors_powered(void) { return powered; }
+
+/* +1 on every good power_up(). anything that depends on "nothing moved since X"
+   (the homed zero, soft limits) remembers this number and is void once it changes */
+static uint32_t power_id = 0;
+uint32_t motors_power_id(void) { return power_id; }
 
 /* ---- POWER-UP PACING: don't slam everything on at once ---- */
 #define MOTOR_RAIL_SETTLE_MS   250   // after arming motor power: let the rail charge before waking drivers
@@ -139,6 +148,13 @@ static int drv_read_reg(const struct axis *axis, uint8_t addy, uint8_t *value) {
     return ret;
 }
 
+/* this axis's run current (X_/Y_/Z_TRQ_DAC) */
+static uint8_t trq_dac(const struct axis *axis) {
+    if (axis == &z_axis) return Z_TRQ_DAC;
+    if (axis == &y_axis) return Y_TRQ_DAC;
+    return X_TRQ_DAC;
+}
+
 static int drv_configure(const struct axis *axis) {
 
     // step mode: full step or 1/4 microstepping (FULL_STEP in stepgen.h)
@@ -148,7 +164,7 @@ static int drv_configure(const struct axis *axis) {
     }
 
 
-    drv_write_reg(axis, DRV_REG_CTRL11, TRQ_DAC_VALUE);    // 1. set the current
+    drv_write_reg(axis, DRV_REG_CTRL11, trq_dac(axis));    // 1. set the current
     if (axis == &z_axis) {
         // Z: hold at ~70% when stopped (driver does the drop on its own)
         uint8_t value;
@@ -160,7 +176,7 @@ static int drv_configure(const struct axis *axis) {
                    value, CTRL12_STSL_ON);       // not fatal: Z just holds at full current
         }
     } else {
-        drv_write_reg(axis, DRV_REG_CTRL10, ISTSL_VALUE);  // X/Y: unused (they get released instead)
+        drv_write_reg(axis, DRV_REG_CTRL10, trq_dac(axis)); // X/Y: unused (they get released instead)
     }
     drv_write_reg(axis, DRV_REG_CTRL13, CTRL13_VREF_INT);  // 2. turn on the internal reference
 
@@ -337,7 +353,7 @@ int axis_enable(const struct axis *axis) {
     }
 
     drv_read_reg(axis, DRV_REG_CTRL11, &value); // current setting
-    if (value != TRQ_DAC_VALUE) {
+    if (value != trq_dac(axis)) {
         printk("ERROR! %s current readback 0x%02X\n", axis->name, value);
         safe_trigger();
         return -1;
@@ -392,6 +408,7 @@ int power_up(void) {
 
     estop_clear();                          // button checked released: forget older flags
                                             // (e.g. from our own safe_trigger dropping MOTION_EN)
+    power_id++;                             // new power cycle: an old homed zero no longer counts
     powered = true;
     for (int i = 0; i < 3; i++) {
         outputs_on[i] = false;              // all coils off: each axis turns on when it moves
@@ -571,7 +588,7 @@ int axis_enable_debug(const struct axis *axis)
     drv_read_reg(axis, DRV_REG_CTRL2, &value);
     printk("[diag]   CTRL2=0x%02X (want 0x%02X)\n", value, STEP_MODE_REG);
     drv_read_reg(axis, DRV_REG_CTRL11, &value);
-    printk("[diag]   CTRL11=0x%02X (want 0x%02X)\n", value, TRQ_DAC_VALUE);
+    printk("[diag]   CTRL11=0x%02X (want 0x%02X)\n", value, trq_dac(axis));
     drv_read_reg(axis, DRV_REG_CTRL13, &value);
     printk("[diag]   CTRL13=0x%02X (want 0x%02X)\n", value, CTRL13_VREF_INT);
 

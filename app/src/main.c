@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <stdint.h>
+#include <errno.h>
 
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/gpio.h>
@@ -23,6 +24,8 @@ static const struct gpio_dt_spec fw_status_pin = GPIO_DT_SPEC_GET(USER_NODE, fwe
 #define MSG_FACE_START   "START"
 #define MSG_FACE_END     "END"
 #define MSG_HOMED        "HOMED\n"
+#define MSG_PROGRESS     "PROGRESS"    // "PROGRESS <faces done> <faces total>\n", after every END
+#define MSG_DONE         "DONE\n"      // the whole SCAN (every face in it) finished
 
 /* send "<what> <face>\n" to the app, e.g. "END 3\n" */
 static void reply_face(const char *what, int face) {
@@ -30,6 +33,17 @@ static void reply_face(const char *what, int face) {
     snprintf(msg, sizeof(msg), "%s %d\n", what, face);
     serial_conn_reply(msg);
 }
+
+/* send "PROGRESS <done> <total>\n", e.g. "PROGRESS 2 5\n" */
+static void reply_progress(int done, int total) {
+    char msg[24];
+    snprintf(msg, sizeof(msg), "%s %d %d\n", MSG_PROGRESS, done, total);
+    serial_conn_reply(msg);
+}
+
+/* dis for da multi-face scan to make sure that the motors chill out between moving faces. 
+all the safety stuff should still .. work?  */
+#define FACE_REST_MS           5000     // 5 seconds
 
 /* CASE TASK COMPLETED: how long to wait for a new command before shutting down */
 #define TASK_DONE_TIMEOUT_MS   (60 * 60 * 1000)    // 60 minutes
@@ -80,7 +94,8 @@ static bool scan_ready(bool homed) {
 enum main_state {
     STATE_HOMING,           // CASE HOMING
     STATE_IDLE,             // CASE IDLE
-    STATE_TASK,             // CASE TASK (scan)
+    STATE_TASK,             // CASE TASK (scan ONE face of the job)
+    STATE_FACE_REST,        // CASE FACE REST (between two faces of a multi-face scan)
     STATE_TASK_COMPLETED,   // CASE TASK COMPLETED
     STATE_ERROR,            // CASE ERROR (critical)
     STATE_STOP_MACHINE,     // CASE STOP MACHINE
@@ -173,11 +188,18 @@ int main(void)
 
     enum main_state state = AUTO_HOME_ON_BOOT ? STATE_HOMING : STATE_IDLE;
     bool homed = SKIP_HOMING;               // can't scan until this is true (SKIP_HOMING: pretend we are)
-    int face = 0, threshold = 0;            // the scan the app asked for
+    struct scan_job job = { 0 };            // robot is employed but im not...
+    int job_index = 0;                      // which face of the job is next (0 = first)
+    int64_t rest_until = 0;                 // FACE REST: when the next face may start
     int64_t done_since = 0;                 // when the last task finished (for the 60 min timeout)
-    bool error_handled = false;             // only shut down once per error
+    bool error_handled = false;             // man handle that error
 
     while (true) {
+        // what the command parser may accept right now:
+        //   ONLY one j*b at a time 
+        commands_set_gates(state == STATE_IDLE || state == STATE_TASK_COMPLETED,
+                           state == STATE_TASK || state == STATE_FACE_REST);
+
         switch (state) {
 
         case STATE_HOMING:
@@ -232,10 +254,11 @@ int main(void)
             }
 
             // did the app ask for a scan?
-            if (scan_request_take(&face, &threshold)) {
+            if (scan_request_take(&job)) {
                 if (!scan_ready(homed)) {
                     serial_conn_reply("ERR NOT_HOMED\n");
                 } else {
+                    job_index = 0;
                     state = STATE_TASK;
                 }
             }
@@ -250,31 +273,87 @@ int main(void)
         [MOTION PLANNER] + [MOTION EXECUTOR]: motion_planner_scan()
             travel to the face's start corner, raster_build, then run each move
             through stepgen --> DRV8462s.
-        multi-face: the APP sends one face per frame, so we do one face per TASK.
+        multi-face: one SCAN can hold up to 5 faces. ONE face per TASK, then
+            FACE REST, then the next face (TASK again), until the job is done.
+        app sees, per face:  START <face>, END <face>, PROGRESS <done> <total>
+                  at the end: DONE
 
-    <EXIT WHEN> all motion commands are executed --> CASE TASK COMPLETED
+    <EXIT WHEN> last face of the job is done --> CASE TASK COMPLETED
+                more faces left                --> CASE FACE REST
 */
+            int face = job.faces[job_index];
             reply_face(MSG_FACE_START, face);                     // tell the app: starting this face
 
 #if SKIP_HOMING
-            assume_at_face_start(face_get(face));                 // scan from right here (no travel)
+            // scan the FIRST face from right here (no travel). later faces are reached with
+            // travel_to(), counted from that first corner (position tracking keeps running)
+            if (job_index == 0) {
+                assume_at_face_start(face_get(face));
+            }
 #endif
 
             int r = motion_planner_scan(face_get(face));          // STOP still works inside!
 
             if (r == 0) {
                 reply_face(MSG_FACE_END, face);                   // face done
-                done_since = k_uptime_get();
-                state = STATE_TASK_COMPLETED;
+                job_index++;
+                reply_progress(job_index, job.count);             // app updates its progress bar
+
+                if (job_index < job.count) {
+                    printk("face %d done, resting %d ms before face %d\n",
+                           face, FACE_REST_MS, job.faces[job_index]);
+                    rest_until = k_uptime_get() + FACE_REST_MS;
+                    state = STATE_FACE_REST;                      // more faces: rest first
+                } else {
+                    serial_conn_reply(MSG_DONE);                  // whole scan done
+                    done_since = k_uptime_get();
+                    state = STATE_TASK_COMPLETED;
+                }
             } else if (limit_any_hit() || estop_triggered()) {
                 serial_conn_reply("ERR LIMIT\n");                 // limit or e-stop mid-scan = critical
                 state = STATE_ERROR;
+            } else if (r == -EACCES || r == -EDOM) {
+                // a move was refused BEFORE it started (idk some shit like toward a pressed switch / past the
+                // soft limit): nothing hit anything, motors still on. the face's corner or size
+                // doesn't fit where the gantry is: fix the face / JOG away, then SCAN again
+                serial_conn_reply("ERR REFUSED\n");
+                state = STATE_IDLE;
             } else {
                 serial_conn_reply("ERR STOPPED\n");               // STOP / PAUSE / CANCEL from the app
                 state = STATE_IDLE;     // after STOP (drivers off) IDLE clears homed -> app has to HOME
-            }
+            }                           // (either way the faces left in the job are dropped)
             break;
         }
+
+
+        case STATE_FACE_REST:
+/*
+    CASE FACE REST
+        between two faces of a multi-face scan: wait FACE_REST_MS so the motors can
+        cool down (every axis releases after 1 s without steps, see motion_planner_idle_tick).
+        keep listening (STOP / PAUSE / CANCEL) and keep the safety checks running.
+
+    <EXIT WHEN> rest is over                 --> CASE TASK (next face)
+                STOP / PAUSE / CANCEL        --> CASE IDLE (rest of the job dropped)
+                e-stop / limit / fault       --> CASE ERROR
+*/
+            handle_app_command();
+
+            if (critical_problem()) {
+                state = STATE_ERROR;
+                break;
+            }
+
+            if (motion_planner_stop_requested() || !motors_powered()) {
+                serial_conn_reply("ERR STOPPED\n");                // same as a stop mid-face
+                state = STATE_IDLE;
+                break;
+            }
+
+            if (k_uptime_get() >= rest_until) {
+                state = STATE_TASK;                                 // next face
+            }
+            break;
 
 
         case STATE_TASK_COMPLETED:
@@ -308,11 +387,12 @@ int main(void)
                 break;
             }
 
-            if (scan_request_take(&face, &threshold)) {
+            if (scan_request_take(&job)) {
                 if (!scan_ready(homed)) {
                     serial_conn_reply("ERR NOT_HOMED\n");
                     state = STATE_IDLE;                                   // stopped in between: HOME first
                 } else {
+                    job_index = 0;
                     state = STATE_TASK;                                   // 1. new command -> CASE TASK
                 }
             } else if (k_uptime_get() - done_since > TASK_DONE_TIMEOUT_MS) {
@@ -376,7 +456,9 @@ int main(void)
                     state = STATE_IDLE;             // homed stays false: SCAN still needs HOME (unless SKIP_HOMING)
                     break;
                 }
-                if (scan_request_take(&face, &threshold) || home_request_take()) {
+                // SCAN gets ERR here (commands_set_gates): the app sends HOME, waits for HOMED,
+                // then sends the SCAN again
+                if (home_request_take()) {
                     state = (power_up() == 0) ? STATE_HOMING   // woke up: re-home before scanning
                                               : STATE_ERROR;
                     break;
@@ -384,7 +466,6 @@ int main(void)
                 k_msleep(10);
             }
             jog_allow_wake(false);
-            // TODO: remember the requested face, so it scans right after re-homing
             break;
         }
 
