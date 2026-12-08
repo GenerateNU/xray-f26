@@ -89,7 +89,7 @@ int motor_command(const char *line) {
             return -1;                       // app gets ERR, not a fake OK
         }
         // full step: 1500 us/step = 200 rpm
-        axis_move(axis, steps, dir, 1500);
+        axis_move(axis, steps, dir, 1000);
         axis_mark_moved(axis);               // idle timer starts now
         printk("OK JOG\n");
         return 0;

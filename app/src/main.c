@@ -197,7 +197,7 @@ int main(void)
     
     //k_msleep(10000);
     //axis_enable(&y_axis);   // wake up the driver, configure it, and turn on the coils
-    printk("y axis enabled, waiting for app to connect...\n");
+    //printk("y axis enabled, waiting for app to connect...\n");
     k_msleep(100);
 
 
