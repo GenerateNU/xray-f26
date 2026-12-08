@@ -8,33 +8,36 @@
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/ring_buffer.h>
 
+#include "motor_pcb_can.h"
+
 #define RADIATIONINDEX 1
 #define CEHCKSUMINDEX 2
 
 #define STX 0x02
 #define ETX 0x03
 /// ask about this and overlays
-static const struct device *uart_feather = DEVICE_DT_GET(DT_NODELABEL(usart1));
+static const struct device *uart_feather = DEVICE_DT_GET(DT_NODELABEL(usart3));
 
 //single buffer for now
-RING_BUF_DECLARE(bufA, 128);
-// buffer with only radiation data
-RING_BUF_DECLARE(bufRad, 20);
+RING_BUF_DECLARE(buf_feather_data, 128);
+
 K_SEM_DEFINE(semFeather, 0, 1);
 
 volatile uint8_t threshold = 1; // need to figure out how the app can change this value.
+volatile bool RESCAN = false; // need to figure out how the app can change this value.
 
+// the callback for when data arrives on the rx line
 void feather_rx_uart_cb(const struct device *dev, void *user_data) {
     uint8_t buf[20];
     int num_bytes;
-    
+
     uart_irq_update(dev);
 
     // keep putting into buffer, give semaphore
     while (uart_irq_rx_ready(dev)) {
         num_bytes = uart_fifo_read(dev, buf, sizeof(buf));
         if (num_bytes > 0) {
-            ring_buf_put(&bufA, buf, num_bytes);
+            ring_buf_put(&buf_feather_data, buf, num_bytes);
             k_sem_give(&semFeather);
         }
     }
@@ -51,15 +54,9 @@ int parse_packet(uint8_t frame[]) {
         return -1;
     }
 
-    if (radiation >= threshold ) {
-        // activate interupt.
-        // irq_enable(IRQ_Radiation);
-    }
-
     printk("%d\n", radiation);
-
-    // single buffer for now
-    ring_buf_put(&bufRad, &radiation, sizeof(radiation));
+    
+    send_can_msg(RAD_ID, radiation);
 
     /* double buffer
     if (ring_buf_space_get(&bufA) == 0) {
@@ -82,7 +79,7 @@ void buf_reader(void *p1, void *p2, void *p3) {
         k_sem_take(&semFeather, K_FOREVER);
 
         int num_bytes;
-        while ((num_bytes = ring_buf_get(&bufA, buf, sizeof(buf))) > 0) {
+        while ((num_bytes = ring_buf_get(&buf_feather_data, buf, sizeof(buf))) > 0) {
             for (int i = 0; i < num_bytes; i++) {
                 uint8_t b = buf[i];
 
@@ -105,8 +102,6 @@ void buf_reader(void *p1, void *p2, void *p3) {
     }
 }
 
-K_THREAD_DEFINE(reader, 1024, buf_reader, NULL, NULL, NULL, 5, 0, 0);
-
 int feather_serial_isr_init(void) {
     // setup
     if (!device_is_ready(uart_feather)) {
@@ -119,13 +114,14 @@ int feather_serial_isr_init(void) {
     return 0;
 }
 
+/*
 int main(void)
 {
     printk("starting\n");
     feather_serial_isr_init();
 
     while (true) {
-        /* switch (state) {
+         switch (state) {
             case STATE_IDLE:
                 wait for command from the app to start scanning.
             case STATE_TESTING:
@@ -145,7 +141,7 @@ int main(void)
                 send report to the app
                 switch to STATE_IDLE
            }
-        */
        k_msleep(100);
     }
 }
+*/

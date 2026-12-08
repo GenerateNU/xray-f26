@@ -128,3 +128,22 @@
 	};
 
 };
+
+/* USB CDC (cdc_acm_uart0) lives in app/boards/mainboard.overlay */
+
+/* CAN to the motor board (Deven) */
+/ {
+	chosen {
+		zephyr,canbus = &fdcan2;
+	};
+};
+
+&fdcan2 {
+	clocks = <&rcc STM32_CLOCK(APB1, 25)>,
+	         <&rcc STM32_SRC_HSE FDCAN_SEL(0)>;
+	pinctrl-0 = <&fdcan2_rx_pb12 &fdcan2_tx_pb13>;
+	pinctrl-names = "default";
+	bitrate = <500000>;
+	sample-point = <875>;
+	status = "okay";
+};

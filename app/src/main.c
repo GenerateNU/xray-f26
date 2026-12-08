@@ -13,6 +13,20 @@
 #include "xyzmotors/motor_limit.h"      // limit switch + e-stop ISRs + flags
 #include "xyzmotors/homing.h"           // home_all()
 
+#include "main_pcb_can.h"               // Deven: CAN from the motor board (RadEye data)
+#include "main_to_app.h"                // Deven: RadEye data -> app
+
+/* ---- DEVEN'S THREADS (RadEye data: motor board --CAN--> here --USB--> app) ----
+   can_rx:   CAN frames from the motor board -> rad_q
+   pc_data:  rad_q -> builds a data frame -> pc_tx_q
+   pc_tx:    pc_tx_q -> USB to the app
+   NOT started: pc_serial_isr_init(). serial_conn owns the USB RX side (commands).
+   TODO (protocol w/ Deven): pc_tx and serial_conn_reply() both write the USB port, so
+   their bytes can interleave. route serial_conn_reply() through add_pc_tx_msg(). */
+K_THREAD_DEFINE(can_rx,  1024, can_rx_main,                 NULL, NULL, NULL, 5, 0, 0);
+K_THREAD_DEFINE(pc_data, 1024, pc_mcu_communication_thread, NULL, NULL, NULL, 5, 0, 0);
+K_THREAD_DEFINE(pc_tx,   1024, pc_tx_thread,                NULL, NULL, NULL, 5, 0, 0);
+
 
 #define USER_NODE DT_PATH(zephyr_user)
 static const struct gpio_dt_spec fw_status_pin = GPIO_DT_SPEC_GET(USER_NODE, fwe_status_led_gpios);
@@ -169,6 +183,12 @@ int main(void)
         printk("ERROR! PC serial not ready\n");
         safe_trigger();
         return 0;
+    }
+
+    // CAN to the motor board: no RadEye data without it, but motion doesn't need it,
+    // so keep going (jog / home / scan still work)
+    if (main_pcb_can_init() != 0) {
+        printk("WARNING! CAN setup failed: no RadEye data from the motor board\n");
     }
 
     enum main_state state = AUTO_HOME_ON_BOOT ? STATE_HOMING : STATE_IDLE;

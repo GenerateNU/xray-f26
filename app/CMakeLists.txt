@@ -8,8 +8,8 @@ find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(firepod)
 
 # app is a predesignated target that zephyr uses
-target_sources(app PRIVATE 
-            src/main.c 
+target_sources(app PRIVATE
+            src/main.c
             src/xyzmotors/motors.c
             src/xyzmotors/motion_planner.c
             src/xyzmotors/motion_commands.c
@@ -18,8 +18,15 @@ target_sources(app PRIVATE
             src/xyzmotors/diag.c
             src/xyzmotors/raster.c
             src/xyzmotors/homing.c
-            src/xyzmotors/motor_limit.c)
+            src/xyzmotors/motor_limit.c
+            # Deven: RadEye data from the motor board over CAN -> app
+            src/main_to_app.c
+            src/main_pcb_can.c)
 
+# NOT built (each has its own main(), only one main() per image):
+#   src/main_main.c   Deven's standalone main board CAN <-> app test
+#   src/main_deven.c  Deven's MOTOR board test (Feather -> CAN): needs -b motorboard,
+#                     with src/feather_to_motor.c + src/motor_pcb_can.c
 
 target_link_directories(app PRIVATE src/xyzmotors)
 #[[
