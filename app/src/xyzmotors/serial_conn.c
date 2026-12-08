@@ -10,7 +10,18 @@
 #define STX 0x02
 #define ETX 0x03
 
+/* which UART the app talks over:
+   1 = ST-LINK VCP (LPUART1, PA2 TX / PA3 RX). the debug console is OFF in prj.conf,
+       so printk text doesn't get mixed into the app's replies
+   0 = PCB USB-C (CDC ACM). turn CONFIG_UART_CONSOLE back on in prj.conf too
+   (no DTR wait either way: serial_conn_init never waited for the port to open) */
+#define APP_OVER_STLINK_VCP  1
+
+#if APP_OVER_STLINK_VCP
+static const struct device *uart_pc = DEVICE_DT_GET(DT_NODELABEL(lpuart1));
+#else
 static const struct device *uart_pc = DEVICE_DT_GET(DT_NODELABEL(cdc_acm_uart0));
+#endif
 
 static char rx_line[SERIAL_CONN_LINE_MAX];
 static int  rx_len = 0;
