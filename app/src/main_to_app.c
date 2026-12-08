@@ -6,6 +6,7 @@
 
 #include "feather_to_motor.h"
 #include "main_pcb_can.h"
+#include "rescan_state.h"
 
 #define STX 0x02
 #define ETX 0x03
@@ -146,13 +147,11 @@ int send_scan_data_to_pc() {
     uint8_t rad;
     k_msgq_get(&rad_q, &rad, K_FOREVER);
 
-    /*
     if (rad >= threshold && !RESCAN) {
         // activate.
         k_work_submit(&rescan_motion);
         RESCAN = true;
     }
-    */
 
     packet[0] = STX;
     packet_len++;
