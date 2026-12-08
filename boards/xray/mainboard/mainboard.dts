@@ -94,7 +94,7 @@
 		step-gpios = <&gpioa 0 GPIO_ACTIVE_HIGH>;
 		dir-gpios = <&gpioa 1 GPIO_ACTIVE_HIGH>;
 		ena-gpios = <&gpioc 3 GPIO_ACTIVE_HIGH>;
-		limit-gpios = <&gpioc 13 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+		limit-gpios = <&gpioc 13 (GPIO_ACTIVE_HIGH | GPIO_PULL_UP)>;   /* NC switch: pressed = open = high */
 		sleep-gpios = <&gpioc 2 GPIO_ACTIVE_HIGH>;
 		nfault-gpios = <&gpioc 0 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
 
@@ -107,7 +107,7 @@
 		step-gpios = <&gpiob 6 GPIO_ACTIVE_HIGH>;
 		dir-gpios = <&gpiob 7 GPIO_ACTIVE_HIGH>;
 		ena-gpios = <&gpiob 5 GPIO_ACTIVE_HIGH>;
-		limit-gpios = <&gpiob 9 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+		limit-gpios = <&gpiob 9 (GPIO_ACTIVE_HIGH | GPIO_PULL_UP)>;   /* NC switch: pressed = open = high */
 		sleep-gpios = <&gpiob 4 GPIO_ACTIVE_HIGH>;
 		nfault-gpios = <&gpiob 3 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
 
@@ -122,7 +122,7 @@
 		step-gpios = <&gpioa 8 GPIO_ACTIVE_HIGH>;
 		dir-gpios = <&gpioa 9 GPIO_ACTIVE_HIGH>;
 		ena-gpios = <&gpioa 10 GPIO_ACTIVE_HIGH>;
-		limit-gpios = <&gpioc 6 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+		limit-gpios = <&gpioc 6 (GPIO_ACTIVE_HIGH | GPIO_PULL_UP)>;   /* NC switch: pressed = open = high */
 		sleep-gpios = <&gpioc 9 GPIO_ACTIVE_HIGH>;
 		nfault-gpios = <&gpioc 8 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
 	};

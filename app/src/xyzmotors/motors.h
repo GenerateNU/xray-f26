@@ -32,7 +32,12 @@ int axis_move(const struct axis *axis, int steps, int dir, uint32_t step_interva
 
 void safe_trigger(void);              // all motors off (also clears motors_powered)
 
-int  power_up(void);                  // motor power + configure/check X, Y, Z (paced). coils stay OFF. 0 = ok
+int  power_up(void);                  // motor power + configure/check X, Y, Z (paced). coils stay OFF. 0 = ok, else POWER_ERR_*
+
+/* why power_up() / motor_power() failed (all negative, so "!= 0" checks still work) */
+#define POWER_ERR_ESTOP   -2            // e-stop pressed (or not connected), checked live on the pin
+#define POWER_ERR_ARM     -3            // the motor power latch didn't turn on (motor supply off?)
+#define POWER_ERR_DRIVER  -4            // a driver didn't configure / reported a fault
 bool motors_powered(void);            // true between a good power_up() and the next safe_trigger()
 uint32_t motors_power_id(void);       // changes on every good power_up() (0 = never powered)
 bool motors_hw_ok(void);              // live pins: e-stop released AND power latch armed

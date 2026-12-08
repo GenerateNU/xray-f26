@@ -59,7 +59,7 @@ Z AXIS
    history: all axes 0xC9 -> 0x80 -> 0x60 (0a23bad). Z was originally tuned at 0xC9 and
    carries the sensor through a 30:1 gearbox: if Z stalls when going faster, raise Z first */
 #define X_TRQ_DAC        0x60
-#define Y_TRQ_DAC        0x60
+#define Y_TRQ_DAC        0x48
 #define Z_TRQ_DAC        0x60
 
 /* IDLE POWER: X, Y and Z are all fully released when idle (release_when_idle + motors_rest).
@@ -300,7 +300,7 @@ int motor_power(void) {
     if (gpio_pin_get_dt(&estop_status) != 1) {
         printk("ERROR! E-STOP pressed or not connected\n");
         safe_trigger();
-        return -1;
+        return POWER_ERR_ESTOP;
     }
 
     // 3. arm: LOW -> HIGH edge latches U6
@@ -313,7 +313,7 @@ int motor_power(void) {
     if (gpio_pin_get_dt(&arm_status) != 1) {
         printk("ERROR! board did not arm\n");
         safe_trigger();
-        return -1;
+        return POWER_ERR_ARM;
     }
 
     printk("MOTORS ARMED\n");
@@ -382,15 +382,16 @@ int axis_enable(const struct axis *axis) {
 /* motor power + enable all 3 axes, one at a time with a pause in between.
    used at boot, after a critical error / STOP (REHOME), and to wake up after STOP MACHINE */
 int power_up(void) {
-    if (motor_power() != 0) {
-        return -1;
+    int r = motor_power();
+    if (r != 0) {
+        return r;                           // POWER_ERR_ESTOP / POWER_ERR_ARM
     }
     k_msleep(MOTOR_RAIL_SETTLE_MS);
 
     const struct axis *axes[] = { &x_axis, &y_axis, &z_axis };
     for (int i = 0; i < 3; i++) {
         if (axis_enable(axes[i]) != 0) {
-            return -1;                      // axis_enable() already called safe_trigger()
+            return POWER_ERR_DRIVER;        // axis_enable() already called safe_trigger()
         }
         // configured + fault-checked, but no coil current until a move needs this axis
         // (motors_wake turns it on). axis_enable never sets ENA high; this is just belt + braces
@@ -403,7 +404,7 @@ int power_up(void) {
     if (!motors_hw_ok()) {
         printk("ERROR! e-stop / arm latch dropped during power-up\n");
         safe_trigger();
-        return -1;
+        return POWER_ERR_ESTOP;
     }
 
     estop_clear();                          // button checked released: forget older flags

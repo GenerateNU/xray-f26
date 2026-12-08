@@ -64,6 +64,8 @@ Speeds above are the 1/4-step column (the real speed in both modes, since `STEP_
 
 ## Acceleration ramp
 
+> **Currently commented out** in `stepgen.c` (every move runs at its set speed from the first step). Un-comment the 3 `RAMP` blocks there to turn it back on.
+
 A stepper can't jump from standstill straight to a fast speed; it stalls or buzzes. So any move
 faster than its axis's **start speed** ramps up from the start speed, cruises, and ramps back down
 (`ramp_cfg` in `stepgen.c`, math in `ramp.h`, host test in `testing/ramp_test.c`).

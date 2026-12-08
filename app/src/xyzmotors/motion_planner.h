@@ -19,8 +19,14 @@ bool motion_planner_stop_requested(void);    // was STOP/PAUSE/CANCEL sent?
 void motion_planner_idle_tick(void);         // call every main loop: releases motors after IDLE_RELEASE_MS still
 
 /* homed zero + soft limits (see check_move in motion_planner.c) */
-void motion_planner_mark_homed(void);        // home_all() succeeded: zero is real, soft limits on
+void motion_planner_mark_homed(uint8_t axis_mask); // home_all() succeeded for these axes (BIT(0)=X ...): soft limits on for them
 void motion_planner_clear_homed(void);       // homing started / zero lost: soft limits off
 bool motion_planner_soft_limits_active(void);// homed AND no power cycle since
+
+/* after a limit switch fired: drive each axis whose switch fired AWAY from it until the switch
+   reads released, then LIMIT_CLEAR_MM further (see motor_limit.h). motors must still be powered.
+   0 = every hit axis is off its switch. -1 = a switch stayed pressed / the move couldn't run.
+   axis_out: the (first) axis that fired, for the message to the app (-1 = none) */
+int  motion_planner_limit_backoff(int *axis_out);
 
 #endif

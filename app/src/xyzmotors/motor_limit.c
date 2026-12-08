@@ -18,15 +18,34 @@ static struct gpio_callback limit_cb[AXIS_COUNT];     // one callback "ticket" p
 
 static const int toward_dir[AXIS_COUNT] = { LIMIT_TOWARD_DIR_X, LIMIT_TOWARD_DIR_Y, LIMIT_TOWARD_DIR_Z };
 
-/* AXIS TRAVEL (mm): usable distance from the homed zero (which is ~10 mm OFF the switch,
-   see homing.c) to the far end of the axis, minus a safety margin.
+/* REAL AXIS LENGTHS (mm): switch to far end, as measured on the machine.
+   ASSUMES these are how far the CARRIAGE can travel, not the outside size of the frame.
+   if they're frame sizes, the real travel is shorter: lower them or the soft max is too far */
+#define AXIS_LENGTH_X_MM   1200.0f
+#define AXIS_LENGTH_Y_MM   2000.0f
+#define AXIS_LENGTH_Z_MM    914.0f
+
+#define HOME_PULLOFF_MM      10.0f   // the homed zero sits this far off the switch (homing.c backoff_steps)
+#define FAR_END_MARGIN_MM    10.0f   // stop this short of the far end
+
+/* AXIS TRAVEL (mm): usable distance from the homed zero to the far end, minus the margin.
    0 = unknown: no soft max on that axis, and homing keeps its old (very long) step limit.
-   TODO: measure each axis and fill these in */
+   USE_REAL_DIMENSIONS (motor_limit.h) picks TEST (all 0) or REAL */
+#define USABLE_MM(len)  ((len) - HOME_PULLOFF_MM - FAR_END_MARGIN_MM)
+
+#if USE_REAL_DIMENSIONS
 static const float AXIS_TRAVEL_MM[AXIS_COUNT] = {
-    0.0f,   // X
+    USABLE_MM(AXIS_LENGTH_X_MM),   // X: 1180 mm
+    USABLE_MM(AXIS_LENGTH_Y_MM),   // Y: 1980 mm
+    USABLE_MM(AXIS_LENGTH_Z_MM),   // Z:  894 mm
+};
+#else
+static const float AXIS_TRAVEL_MM[AXIS_COUNT] = {
+    0.0f,   // X  (TEST: unknown)
     0.0f,   // Y
     0.0f,   // Z
 };
+#endif
 
 /*
     HOW THE SWITCHES PROTECT THE AXES
@@ -73,7 +92,7 @@ bool limit_any_hit(void) {
 }
 
 bool limit_is_pressed(enum axis_id axis) {
-    return gpio_pin_get_dt(&axes[axis]->limit) == 1;     // 1 = active = pressed (pin is active low)
+    return gpio_pin_get_dt(&axes[axis]->limit) == 1;     // 1 = active = pressed (polarity set in mainboard.dts)
 }
 
 int limit_toward_dir(enum axis_id axis) {

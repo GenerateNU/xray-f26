@@ -7,6 +7,7 @@
 #include "motor_limit.h"            // limit_clear, limit_is_hit, limit_is_pressed, limit_toward_dir
 #include "raster.h"                 // mm_to_steps
 #include "homing.h"                 // its own header
+#include "run_mode.h"               // HOME_Z (PRE-ASSEMBLE skips Z)
 
 #define HOME_SETTLE_MS 600      // wait for the switch's ~0.5 s filter to "let go"
 
@@ -123,7 +124,10 @@ int home_axis(enum axis_id axis) {
     return 0;
 }
 
-/* Z first (lifts the sensor out of the way), then X, then Y */
+/* Z first (lifts the sensor out of the way), then X, then Y.
+   PRE-ASSEMBLE (HOME_Z = 0): X then Y only. Z isn't touched: its height is set by jogging, and
+   main.c takes wherever Z is at SCAN start as the scan height. no soft limits on Z, but its
+   switch + back-off still work */
 int home_all(void) {
     motion_planner_clear_homed();       // old zero is void: soft limits off while homing
     motion_planner_clear_stop();        // fresh start: an OLD stop shouldn't block homing (a new one will)
@@ -131,10 +135,18 @@ int home_all(void) {
     limit_clear(AXIS_Y);                // otherwise limit_any_hit() makes every move look "stopped"
     limit_clear(AXIS_Z);
 
+    uint8_t homed = 0;
+#if HOME_Z
     if (home_axis(AXIS_Z) != 0) return -1;
+    homed |= BIT(AXIS_Z);
+#else
+    printk("PRE-ASSEMBLE: Z not homed (jog only)\n");
+#endif
     if (home_axis(AXIS_X) != 0) return -1;
+    homed |= BIT(AXIS_X);
     if (home_axis(AXIS_Y) != 0) return -1;
+    homed |= BIT(AXIS_Y);
 
-    motion_planner_mark_homed();        // zero is real now: soft limits on (for axes with a known length)
+    motion_planner_mark_homed(homed);   // zero is real now for these axes: soft limits on (if their length is known)
     return 0;
 }

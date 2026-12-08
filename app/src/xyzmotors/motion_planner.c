@@ -47,9 +47,13 @@ static uint8_t move_axes(const struct move *move) {
    this still matches motors_power_id(): a power cycle (STOP, error, idle power-down) means
    the carriages may have been pushed, so the zero can't be trusted anymore */
 static uint32_t homed_power_id = 0;
+static uint8_t  homed_mask     = 0;     // which axes were homed (BIT(0)=X ...). PRE-ASSEMBLE: X+Y only
 
-void motion_planner_mark_homed(void)  { homed_power_id = motors_power_id(); }
-void motion_planner_clear_homed(void) { homed_power_id = 0; }
+void motion_planner_mark_homed(uint8_t axis_mask) {
+    homed_power_id = motors_power_id();
+    homed_mask     = axis_mask;
+}
+void motion_planner_clear_homed(void) { homed_power_id = 0; homed_mask = 0; }
 
 bool motion_planner_soft_limits_active(void) {
     return homed_power_id != 0 && homed_power_id == motors_power_id() && motors_powered();
@@ -76,7 +80,7 @@ static int check_move(const struct move *move) {
             return -EACCES;
         }
 
-        if (soft) {
+        if (soft && (homed_mask & BIT(a))) {      // only axes that were really homed (not Z in PRE-ASSEMBLE)
             // distance from the homed zero, counted AWAY from the switch: 0 .. soft max
             int64_t from_home = (limit_toward_dir(a) == 0) ? stepgen_get_position(a)
                                                            : -stepgen_get_position(a);
@@ -293,4 +297,75 @@ void motion_planner_clear_stop(void) {
 
 bool motion_planner_stop_requested(void) {
     return stop_requested;
+}
+
+
+/* ======================= LIMIT SWITCH BACK-OFF ======================= */
+
+#define LIMIT_SETTLE_MS 600     // the switch's ~0.5 s filter: wait this long before trusting "released"
+
+/* back-off speed per axis: X/Y ~25 mm/s, Z ~3.3 mm/s (both run flat, no ramp) */
+static const uint32_t backoff_us[AXIS_COUNT] = { STEP_US(3142), STEP_US(3142), STEP_US(1000) };
+
+/* one move of `mm` AWAY from axis a's switch. 0 = ran to the end */
+static int backoff_move(enum axis_id a, float mm) {
+    struct move m = { 0 };
+    m.steps[a]    = (uint32_t)mm_to_steps(a, mm);
+    m.dir[a]      = !limit_toward_dir(a);
+    m.interval_us = backoff_us[a];
+    return run_move_and_wait(&m);       // STOP / e-stop / another switch -> not 0
+}
+
+int motion_planner_limit_backoff(int *axis_out) {
+    bool hit[AXIS_COUNT];
+    int  first = -1;
+
+    for (int a = 0; a < AXIS_COUNT; a++) {
+        hit[a] = limit_is_hit(a);
+        if (hit[a] && first < 0) {
+            first = a;
+        }
+    }
+    if (axis_out) {
+        *axis_out = first;
+    }
+    if (first < 0) {
+        return 0;                       // no switch fired: nothing to do
+    }
+
+    motion_planner_clear_stop();        // an old PAUSE must not block the back-off (a NEW STOP still does)
+    int result = 0;
+
+    for (int a = 0; a < AXIS_COUNT; a++) {
+        if (!hit[a]) {
+            continue;
+        }
+        limit_clear(a);                 // otherwise every back-off move looks "stopped by a limit"
+
+        // 1. away in chunks until the switch lets go
+        float moved = 0.0f;
+        while (limit_is_pressed(a) && moved < LIMIT_BACKOFF_MAX_MM) {
+            if (backoff_move(a, LIMIT_BACKOFF_CHUNK_MM) != 0) {
+                printk("ERROR! %c limit back-off interrupted\n", axis_letter[a]);
+                return -1;
+            }
+            moved += LIMIT_BACKOFF_CHUNK_MM;
+            k_msleep(LIMIT_SETTLE_MS);
+        }
+        if (limit_is_pressed(a)) {
+            printk("ERROR! %c switch still pressed after backing off %d mm (stuck / miswired?)\n",
+                   axis_letter[a], (int)moved);
+            result = -1;
+            continue;
+        }
+
+        // 2. then well clear of it
+        if (backoff_move(a, LIMIT_CLEAR_MM) != 0) {
+            printk("ERROR! %c limit back-off interrupted\n", axis_letter[a]);
+            return -1;
+        }
+        limit_clear(a);
+        printk("%c backed off its switch (%d mm)\n", axis_letter[a], (int)(moved + LIMIT_CLEAR_MM));
+    }
+    return result;
 }

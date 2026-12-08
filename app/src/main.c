@@ -13,6 +13,7 @@
 #include "xyzmotors/diag.h"
 #include "xyzmotors/motor_limit.h"      // limit switch + e-stop ISRs + flags
 #include "xyzmotors/homing.h"           // home_all()
+#include "xyzmotors/run_mode.h"         // RUN_MODE: JOGGING / PRE-ASSEMBLE / ASSEMBLE (sets SKIP_HOMING)
 
 
 #define USER_NODE DT_PATH(zephyr_user)
@@ -50,14 +51,14 @@ all the safety stuff should still .. work?  */
 
 #define AUTO_HOME_ON_BOOT  0     // 0 = start in IDLE (first bring-up), 1 = home at boot (normal)
 
-/* SKIP_HOMING (single-face bring-up): 1 = never run home_all().
+/* SKIP_HOMING now comes from RUN_MODE (xyzmotors/run_mode.h): 1 in MODE_JOGGING.
+   SKIP_HOMING 1 = never run home_all():
    - the board counts as homed from boot, so SCAN is accepted
    - HOME just powers up + replies HOMED, no motion
    - a SCAN starts from wherever the gantry is right now: JOG to the face's
      start corner first. (that spot is taken as face->start_pos, so travel_to()
      doesn't move, and the raster runs from there)
-   limit switches + e-stop still stop everything. set back to 0 once homing is tested. */
-#define SKIP_HOMING        1
+   limit switches + e-stop still stop everything. */
 
 #if SKIP_HOMING
 /* "you are at this face's start corner": travel_to() then has nothing to do */
@@ -88,6 +89,8 @@ static bool scan_ready(bool homed) {
 /* ---- POWER-UP PACING: don't slam everything on at once ----
    (the per-axis stagger + rail settle delays live in power_up(), motors.c) */
 #define BOOT_STEP_DELAY_MS     100   // pause between each boot stage (pins settle, logs readable)
+#define BOOT_POWER_RETRY_MS    1000  // boot: wait this long between motor power-up tries
+#define BOOT_POWER_WAIT_MS     10000 // boot: give up retrying after this long -> ERROR (app sends RESET)
 
 
 /* ======================= THE STATES (our FSM) ======================= */
@@ -118,6 +121,36 @@ static bool critical_problem(void) {
            limit_any_hit() || estop_triggered();
 }
 
+/* tell the app why power_up() failed (RESET / HOME from ERROR) */
+static void reply_power_fail(int r) {
+    if (r == POWER_ERR_ESTOP) {
+        serial_conn_reply("ERR ESTOP_PRESSED\n");     // release the e-stop, then RESET again
+    } else if (r == POWER_ERR_ARM) {
+        serial_conn_reply("ERR NO_MOTOR_POWER\n");    // power latch didn't turn on: motor supply?
+    } else if (r == POWER_ERR_DRIVER) {
+        serial_conn_reply("ERR DRIVER_FAULT\n");
+    } else {
+        serial_conn_reply("ERR POWER_FAILED\n");
+    }
+}
+
+/* send "<what> <axis letter>\n", e.g. "LIMIT_CLEAR X\n" */
+static void reply_axis(const char *what, int axis) {
+    char msg[32];
+    snprintf(msg, sizeof(msg), "%s %c\n", what, (axis >= 0 && axis < AXIS_COUNT) ? "XYZ"[axis] : '?');
+    serial_conn_reply(msg);
+}
+
+/* first axis whose limit switch fired, -1 = none */
+static int first_limit_hit(void) {
+    for (int a = 0; a < AXIS_COUNT; a++) {
+        if (limit_is_hit(a)) {
+            return a;
+        }
+    }
+    return -1;
+}
+
 /* app asked to HOME. after a STOP the drivers are off: turn them back on first */
 static enum main_state begin_homing(void) {
     if (motors_powered() || power_up() == 0) {
@@ -129,7 +162,8 @@ static enum main_state begin_homing(void) {
 
 int main(void)
 {
-    diag_print_reset_cause();               // DIAG: why did we last reset? (brown-out / watchdog / fault / pin)
+    commands_set_boot_cause(diag_print_reset_cause());   // DIAG: why did we last reset? debug UART now, app gets "BOOT <cause>" on its first command
+    printk("RUN MODE: %s\n", RUN_MODE_NAME);  // JOGGING / PRE-ASSEMBLE / ASSEMBLE (run_mode.h)
 
     gpio_pin_configure_dt(&fw_status_pin, GPIO_OUTPUT_INACTIVE);
     for (int i = 0; i < 3; i++) {          // 3 quick blinks = "I just booted"
@@ -167,12 +201,45 @@ int main(void)
     }
     k_msleep(BOOT_STEP_DELAY_MS);
 
-    // motor power + axis enable (paced inside power_up)
-    if (power_up() != 0) {
+    // app serial BEFORE motor power, so the USB link works even while we wait for power below
+    if (serial_conn_init() != 0) {
+        printk("ERROR! PC serial not ready\n");
         return 0;
     }
 
-    // e-stop ISR: AFTER power_up (ESTOP_STATUS is low until MOTION_EN is on)
+    /* motor power + axis enable (paced inside power_up).
+       after the board has been off a while, the motor supply comes up slower than the MCU
+       (caps fully drained), or the e-stop is still pressed. so: retry for up to
+       BOOT_POWER_WAIT_MS (status LED: 2 blinks per try). still failing after that (e-stop
+       pressed, motor supply off, a driver missing / faulted)? DON'T hang: start the main loop
+       in ERROR, so the app can still talk to the board. it gets the reason + ERR CRITICAL, and
+       sends RESET once the problem is fixed. nothing moves: coils stay off until a command */
+    int boot_power;
+    int power_tries = 0;
+    int64_t power_deadline = k_uptime_get() + BOOT_POWER_WAIT_MS;
+    while ((boot_power = power_up()) != 0) {
+        power_tries++;
+        if (k_uptime_get() >= power_deadline) {
+            printk("BOOT: motor power still not ready after %d tries (%d): starting in ERROR, "
+                   "fix it then send RESET\n", power_tries, boot_power);
+            break;
+        }
+        printk("BOOT: motor power not ready (try %d, %d): check motor supply + e-stop, retrying\n",
+               power_tries, boot_power);
+        for (int i = 0; i < 2; i++) {
+            gpio_pin_set_dt(&fw_status_pin, 1);
+            k_msleep(100);
+            gpio_pin_set_dt(&fw_status_pin, 0);
+            k_msleep(100);
+        }
+        k_msleep(BOOT_POWER_RETRY_MS);
+    }
+    if (boot_power == 0 && power_tries > 0) {
+        printk("BOOT: motor power up after %d retries\n", power_tries);
+    }
+
+    // e-stop ISR: set up even if power failed (its ISR ignores everything while the motors are off).
+    // ESTOP_STATUS is low until MOTION_EN is on, so it only arms for real after a good power_up
     if (estop_init() != 0) {
         printk("ERROR! e-stop pin not ready\n");
         safe_trigger();
@@ -180,13 +247,11 @@ int main(void)
     }
     k_msleep(BOOT_STEP_DELAY_MS);
 
-    if (serial_conn_init() != 0) {
-        printk("ERROR! PC serial not ready\n");
-        safe_trigger();
-        return 0;
-    }
-
     enum main_state state = AUTO_HOME_ON_BOOT ? STATE_HOMING : STATE_IDLE;
+    if (boot_power != 0) {
+        reply_power_fail(boot_power);       // e.g. ERR ESTOP_PRESSED / ERR NO_MOTOR_POWER / ERR DRIVER_FAULT
+        state = STATE_ERROR;                // -> ERR CRITICAL, fast blink. app: fix it, then RESET (or HOME)
+    }
     bool homed = SKIP_HOMING;               // can't scan until this is true (SKIP_HOMING: pretend we are)
     struct scan_job job = { 0 };            // robot is employed but im not...
     int job_index = 0;                      // which face of the job is next (0 = first)
@@ -198,7 +263,8 @@ int main(void)
         // what the command parser may accept right now:
         //   ONLY one j*b at a time 
         commands_set_gates(state == STATE_IDLE || state == STATE_TASK_COMPLETED,
-                           state == STATE_TASK || state == STATE_FACE_REST);
+                           state == STATE_TASK || state == STATE_FACE_REST,
+                           state == STATE_ERROR);                     // RESET only in ERROR
 
         switch (state) {
 
@@ -289,6 +355,15 @@ int main(void)
             // travel_to(), counted from that first corner (position tracking keeps running)
             if (job_index == 0) {
                 assume_at_face_start(face_get(face));
+            }
+#endif
+
+#if RUN_MODE == MODE_PRE_ASSEMBLE
+            // Z isn't homed here: its height is set by JOGGING. wherever Z is when the scan starts
+            // counts as the face's start height, so travel_to() leaves Z where it is, and later
+            // faces come back to this same height (Z step-overs are counted from it)
+            if (job_index == 0) {
+                stepgen_set_position(AXIS_Z, face_get(face)->start_pos[AXIS_Z]);
             }
 #endif
 
@@ -414,21 +489,50 @@ int main(void)
 */
             // CASE CRITICAL: shut down + tell the app (only once)
             if (!error_handled) {
+                bool estop = estop_triggered() || (motors_powered() && !motors_hw_ok());
+
+                // a LIMIT SWITCH fired (motors still powered, no e-stop): drive that axis back off
+                // its switch first, so it ends up well clear of it (motion_planner_limit_backoff)
+                int axis = first_limit_hit();
+                if (axis >= 0 && !estop && motors_powered()) {
+                    reply_axis("LIMIT_BACKOFF", axis);                // backing off this axis now
+                    int b = motion_planner_limit_backoff(NULL);
+                    reply_axis(b == 0 ? "LIMIT_CLEAR" : "ERR LIMIT_STUCK", axis);
+                }
+
                 safe_trigger();
+                if (estop) {
+                    serial_conn_reply("ERR ESTOP\n");                // release it, then RESET / HOME
+                }
                 serial_conn_reply("ERR CRITICAL\n");
                 homed = false;
                 error_handled = true;
             }
 
-            handle_app_command();                       // listen for HOME (the REHOME button)
-            if (home_request_take()) {
-                estop_clear();                          // forget the old e-stop
+            /* the app gets out of ERROR with:
+                 RESET: power back up WITHOUT homing -> "READY"   (JOG works again; SCAN needs HOME
+                        except in JOGGING mode)
+                 HOME:  power back up + home        -> "HOMED"
+               both check the e-stop is really released first: still pressed -> "ERR ESTOP_PRESSED" */
+            handle_app_command();
+            bool want_home  = home_request_take();
+            bool want_reset = reset_request_take();
+            if (want_home || want_reset) {
+                estop_clear();                          // forget the old e-stop (power_up re-checks the pin)
                 limit_clear(AXIS_X);
                 limit_clear(AXIS_Y);
                 limit_clear(AXIS_Z);
-                if (power_up() == 0) {                  // drivers were off: turn them back on
+                int p = power_up();                     // drivers were off: turn them back on
+                if (p == 0) {
                     error_handled = false;              // ready for the next error
-                    state = STATE_HOMING;
+                    if (want_home) {
+                        state = STATE_HOMING;
+                    } else {
+                        serial_conn_reply("READY\n");
+                        state = STATE_IDLE;
+                    }
+                } else {
+                    reply_power_fail(p);                // e.g. ERR ESTOP_PRESSED: still in ERROR
                 }
                 break;
             }

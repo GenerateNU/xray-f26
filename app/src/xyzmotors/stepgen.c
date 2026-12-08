@@ -12,7 +12,11 @@
 #define STEPGEN_MIN_INTERVAL_US 20
 #define STEPGEN_MAX_INTERVAL_US 65535
 
-/* ======================= ACCELERATION (see ramp.h) =======================
+/* ======================= ACCELERATION (see ramp.h): COMMENTED OUT =======================
+   RAMP IS OFF RIGHT NOW: every move runs at its interval_us from the first step to the last
+   (no speed-up / slow-down). to turn it back on, un-comment the 3 marked RAMP blocks:
+   ramp_cfg + ramp below, the ramp_next() block in timer_isr, and ramp_init() in stepgen_start.
+
    per axis: the speed it can START at with no ramp, and how hard it may accelerate.
    a move faster than start_us ramps up from start_us and back down to it at the end.
    a move at start_us or slower (homing, X/Y sweeps) runs at its speed the whole way, like before.
@@ -24,6 +28,7 @@ struct ramp_cfg {
     uint32_t accel;         // steps/s^2
 };
 
+/* RAMP (commented out)
 static const struct ramp_cfg ramp_cfg[3] = {
     [AXIS_X] = { .start_us = STEP_US(2000), .accel = STEPS(5000)  },  // starts ~39 mm/s, ~390 mm/s^2
     [AXIS_Y] = { .start_us = STEP_US(2000), .accel = STEPS(5000)  },  //   jog (157 mm/s) reached in ~0.3 s
@@ -31,6 +36,7 @@ static const struct ramp_cfg ramp_cfg[3] = {
 };                                                                     //   Z travel (12.5 mm/s) in ~0.35 s
 
 static struct ramp ramp;                              // the current move's ramp (ISR owns it while busy)
+*/
 
 
 static const struct device *timer = DEVICE_DT_GET(TIMER_NODE);
@@ -92,6 +98,7 @@ static void timer_isr(const struct device *dev, void *user_data) {
         return;
     }
 
+    /* RAMP (commented out)
     // speed up / slow down: new interval for the NEXT beat.
     // DONT_RESET: we're right after the rollover, so the counter just keeps counting to the new top
     if (ramp_next(&ramp, leader_steps - beats_done)) {
@@ -103,6 +110,7 @@ static void timer_isr(const struct device *dev, void *user_data) {
         };
         counter_set_top_value(timer, &top_cfg);
     }
+    */
 }
 
 int stepgen_init(void) {
@@ -156,11 +164,11 @@ int stepgen_start(const struct move *move) {
     }
     k_busy_wait(5);                 // DIR setup time (datasheet: >= 200 ns)
 
-    // speed: one beat every interval_us, ramped from the leader's start speed if it's fast
-    ramp_init(&ramp, curr_move.interval_us, ramp_cfg[leader].start_us, ramp_cfg[leader].accel);
+    // speed: one beat every interval_us, the whole move (RAMP commented out)
+    // RAMP (commented out): ramp_init(&ramp, curr_move.interval_us, ramp_cfg[leader].start_us, ramp_cfg[leader].accel);
 
     struct counter_top_cfg top_cfg = {
-        .ticks     = us_to_ticks(ramp_interval_us(&ramp)),
+        .ticks     = us_to_ticks(curr_move.interval_us),   // RAMP: was us_to_ticks(ramp_interval_us(&ramp))
         .callback  = timer_isr,
         .user_data = NULL,
         .flags     = 0,

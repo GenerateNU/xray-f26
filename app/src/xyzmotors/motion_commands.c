@@ -2,6 +2,7 @@
 #include <zephyr/kernel.h>
 
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -14,18 +15,41 @@
 
 #define STX_BYTE 0x02                              // for the checksum
 
+/* WHY the last command got ERR. sent to the app as "REASON <why>" right before the "ERR",
+   so the app keeps its exact OK/ERR reply and can still log the reason. also goes to the debug UART */
+static char why[48];
+
+static void why_set(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(why, sizeof(why), fmt, ap);
+    va_end(ap);
+    printk("ERR %s\n", why);
+}
+
+/* the reset cause from boot, sent once as "BOOT <cause>" before the first reply
+   (the app isn't connected yet when the board boots, so it can't go out then) */
+static const char *boot_cause = NULL;
+
+void commands_set_boot_cause(const char *cause) {
+    boot_cause = cause;
+}
+
 static volatile bool    scan_requested = false;
 static struct scan_job  requested_job;              // only written while scan_requested is false
 
 static volatile bool home_requested = false;
+static volatile bool reset_requested = false;
 
 /* set by main every loop (commands_set_gates) */
 static bool scan_ok     = false;    // SCAN may be accepted right now
 static bool job_running = false;    // a scan job is running (scanning or resting between faces)
+static bool in_error    = false;    // board is in ERROR (motors off): RESET is accepted
 
-void commands_set_gates(bool ok, bool running) {
+void commands_set_gates(bool ok, bool running, bool error) {
     scan_ok     = ok;
     job_running = running;
+    in_error    = error;
 }
 
 /* true only while parked in STOP MACHINE (the 60 min "nothing happened" power-down).
@@ -62,6 +86,7 @@ int control_command(const char *line) {
 
     if (strcmp(line, "HOME") == 0) {
         if (motion_planner_busy() || job_running) {
+            why_set("BUSY");
             return -1;                      // don't home mid-move or mid-scan (incl. between faces) → ERR
         }
         home_requested = true;            // flag for main
@@ -69,6 +94,18 @@ int control_command(const char *line) {
     }
 
 
+
+    /* RESET: get out of ERROR (after a limit switch / e-stop / fault) WITHOUT homing.
+       main powers the drivers back up. that checks the e-stop is really released first:
+       released -> "READY", still pressed -> "ERR ESTOP_PRESSED" (send RESET again after releasing) */
+    if (strcmp(line, "RESET") == 0) {
+        if (!in_error) {
+            why_set("NOT_IN_ERROR");
+            return -1;                      // nothing to reset → ERR
+        }
+        reset_requested = true;             // flag for main
+        return 0;                           // → OK
+    }
 
     if (strcmp(line, "PAUSE") == 0) {
         motion_planner_stop();              // stop any running move (motors stay powered)
@@ -90,7 +127,7 @@ int control_command(const char *line) {
         return 0;
     }
 
-    printk("ERR UNKNOWN_CMD\n");
+    why_set("UNKNOWN_CMD");
     return -1;
 }
 
@@ -109,7 +146,7 @@ int scan_command(const char *line) {
     char faces[MAX_SCAN_FACES + 2];         // +1 to catch "too many faces", +1 for '\0'
 
     if (sscanf(line, "SCAN %d %6s %d", &threshold, faces, &checksum) != 3) {
-        printk("ERR BAD_SCAN_FORMAT\n");
+        why_set("BAD_SCAN_FORMAT");
         return -1;
     }
 
@@ -120,11 +157,11 @@ int scan_command(const char *line) {
     for (const char *c = faces; *c != '\0'; c++) {
         int face = *c - '0';
         if (*c < '0' || *c > '9' || face_get(face) == NULL) {
-            printk("ERR BAD_FACE\n");       // not a digit, or not face 1-5
+            why_set("BAD_FACE");       // not a digit, or not face 1-5
             return -1;
         }
         if (seen[face] || job.count >= MAX_SCAN_FACES) {
-            printk("ERR BAD_FACE\n");       // same face twice / more than 5 faces
+            why_set("BAD_FACE");       // same face twice / more than 5 faces
             return -1;
         }
         seen[face] = true;
@@ -133,15 +170,15 @@ int scan_command(const char *line) {
     }
 
     if (((STX_BYTE + threshold + face_sum) & 0xFF) != checksum) {
-        printk("ERR BAD_CHECKSUM\n");
+        why_set("BAD_CHECKSUM");
         return -1;                          // → NAK
     }
     if (!scan_ok) {
-        printk("ERR SCAN_NOT_ALLOWED\n");   // homing / error / powered down / already scanning
+        why_set("SCAN_NOT_ALLOWED");   // homing / error / powered down / already scanning
         return -1;
     }
     if (motion_planner_busy() || scan_requested) {
-        printk("ERR BUSY\n");               // a JOG is still moving, or a scan is already waiting
+        why_set("BUSY");               // a JOG is still moving, or a scan is already waiting
         return -1;
     }
 
@@ -168,23 +205,23 @@ int jog_command(const char *line) {
     int  steps;
 
     if (sscanf(line, "JOG %c %d %d", &axis_letter, &dir, &steps) != 3) { //pulls values out of the string and puts them into the variables
-        printk("ERR BAD_JOG_FORMAT\n");
+        why_set("BAD_JOG_FORMAT");
         return -1;
     }
 
     if ((dir != 0 && dir != 1) || steps <= 0) {
-        printk("ERR BAD_ARGS\n");
+        why_set("BAD_ARGS");
         return -1;
     }
 
     if (job_running) {
-        printk("ERR BUSY (scan running)\n");    // also between faces: a jog would throw off the next face
+        why_set("SCAN_RUNNING");    // also between faces: a jog would throw off the next face
         return -1;
     }
 
     int axis = axis_from_letter(axis_letter);
     if (axis < 0) {
-        printk("ERR BAD_AXIS\n");
+        why_set("BAD_AXIS");
         return -1;
     }
 
@@ -199,23 +236,23 @@ int jog_command(const char *line) {
         }
     }
     if (ret == -EBUSY) {
-        printk("ERR BUSY\n");               // already moving, send STOP or wait
+        why_set("BUSY %c", axis_letter);               // already moving, send STOP or wait
         return -1;
     }
     if (ret == -EPERM) {
-        printk("ERR NOT_POWERED\n");        // drivers off (after STOP / error / e-stop): send HOME
+        why_set("NOT_POWERED %c", axis_letter);        // drivers off (after STOP / error / e-stop): send HOME
         return -1;
     }
     if (ret == -EACCES) {
-        printk("ERR INTO_SWITCH\n");        // that axis is sitting on its switch: jog the other way
+        why_set("INTO_SWITCH %c", axis_letter);        // that axis is sitting on its switch: jog the other way
         return -1;
     }
     if (ret == -EDOM) {
-        printk("ERR SOFT_LIMIT\n");         // homed, and the jog would leave the axis travel
+        why_set("SOFT_LIMIT %c", axis_letter);         // homed, and the jog would leave the axis travel
         return -1;
     }
     if (ret != 0) {
-        printk("ERR JOG_REJECTED (%d)\n", ret);
+        why_set("JOG_REJECTED %c %d", axis_letter, ret);
         return -1;
     }
 
@@ -229,6 +266,14 @@ bool scan_request_take(struct scan_job *job) {
     }
     *job = requested_job;
     scan_requested = false;                 // clear it, so it only runs once
+    return true;
+}
+
+bool reset_request_take(void) {
+    if (!reset_requested) {
+        return false;
+    }
+    reset_requested = false;
     return true;
 }
 
@@ -249,14 +294,27 @@ void handle_app_command(void) {
         return;                                  // nothing new → do nothing
     }
 
+    if (boot_cause != NULL) {                    // first command since boot: say why we booted
+        char line[64];
+        snprintf(line, sizeof(line), "BOOT %s\n", boot_cause);
+        serial_conn_reply(line);
+        boot_cause = NULL;
+    }
+
+    why[0] = '\0';
     int result;
     if (is_jog_command(cmd)) {
         result = jog_command(cmd);
     } else if (is_scan_command(cmd)) {
         result = scan_command(cmd);
     } else {
-        result = control_command(cmd);                    // STOP / PAUSE / CANCEL / RESUME
+        result = control_command(cmd);                    // STOP / HOME / RESET / PAUSE / CANCEL / RESUME
     }
 
+    if (result != 0 && why[0] != '\0') {
+        char line[64];
+        snprintf(line, sizeof(line), "REASON %s\n", why);   // e.g. "REASON INTO_SWITCH Z"
+        serial_conn_reply(line);
+    }
     serial_conn_reply(result == 0 ? "OK\n" : "ERR\n");
 }
