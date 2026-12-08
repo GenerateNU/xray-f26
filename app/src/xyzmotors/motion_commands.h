@@ -10,6 +10,7 @@
 int  control_command(const char *line);              // STOP / PAUSE / CANCEL / RESUME
 bool is_jog_command(const char *line);               // true if line starts with "JOG "
 int  jog_command(const char *line);                  // JOG <axis> <dir> <steps>
+void jog_allow_wake(bool allow);                     // true = a JOG may power up after the idle power-down
 
 bool is_scan_command(const char *line);              // true if line starts with "SCAN "
 int  scan_command(const char *line);                 // SCAN <threshold> <face> <checksum>

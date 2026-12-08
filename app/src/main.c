@@ -32,7 +32,7 @@ static void reply_face(const char *what, int face) {
 }
 
 /* CASE TASK COMPLETED: how long to wait for a new command before shutting down */
-#define TASK_DONE_TIMEOUT_MS   (2 * 60 * 1000)     // 2 minutes
+#define TASK_DONE_TIMEOUT_MS   (60 * 60 * 1000)    // 60 minutes
 
 #define AUTO_HOME_ON_BOOT  0     // 0 = start in IDLE (first bring-up), 1 = home at boot (normal)
 
@@ -114,6 +114,8 @@ static enum main_state begin_homing(void) {
 
 int main(void)
 {
+    diag_print_reset_cause();               // DIAG: why did we last reset? (brown-out / watchdog / fault / pin)
+
     gpio_pin_configure_dt(&fw_status_pin, GPIO_OUTPUT_INACTIVE);
     for (int i = 0; i < 3; i++) {          // 3 quick blinks = "I just booted"
         gpio_pin_set_dt(&fw_status_pin, 1);
@@ -172,7 +174,7 @@ int main(void)
     enum main_state state = AUTO_HOME_ON_BOOT ? STATE_HOMING : STATE_IDLE;
     bool homed = SKIP_HOMING;               // can't scan until this is true (SKIP_HOMING: pretend we are)
     int face = 0, threshold = 0;            // the scan the app asked for
-    int64_t done_since = 0;                 // when the last task finished (for the 2 min timeout)
+    int64_t done_since = 0;                 // when the last task finished (for the 60 min timeout)
     bool error_handled = false;             // only shut down once per error
 
     while (true) {
@@ -278,13 +280,18 @@ int main(void)
         case STATE_TASK_COMPLETED:
 /*
     CASE TASK COMPLETED
-        wait up to 2 minutes for another command from the app.
+        wait up to 60 minutes for another command from the app.
 
     <EXIT WHEN> either:
         1. new command from the app --> CASE TASK
         2. no command before the time limit --> CASE STOP MACHINE
 */
             handle_app_command();
+
+            // jogging counts as activity: keep the 60 min power-down timer from firing mid-jog
+            if (motion_planner_busy()) {
+                done_since = k_uptime_get();
+            }
 
             if (!motors_powered()) {            // STOP while waiting: drivers off, position lost
                 homed = false;
@@ -362,8 +369,13 @@ int main(void)
             printk("STOP MACHINE: powered down\n");
 
             // park here until the app asks for something again
+            jog_allow_wake(true);                   // a JOG here powers back up (only from this state)
             while (true) {
                 handle_app_command();
+                if (motors_powered()) {             // a JOG woke us up: go jog from IDLE
+                    state = STATE_IDLE;             // homed stays false: SCAN still needs HOME (unless SKIP_HOMING)
+                    break;
+                }
                 if (scan_request_take(&face, &threshold) || home_request_take()) {
                     state = (power_up() == 0) ? STATE_HOMING   // woke up: re-home before scanning
                                               : STATE_ERROR;
@@ -371,6 +383,7 @@ int main(void)
                 }
                 k_msleep(10);
             }
+            jog_allow_wake(false);
             // TODO: remember the requested face, so it scans right after re-homing
             break;
         }

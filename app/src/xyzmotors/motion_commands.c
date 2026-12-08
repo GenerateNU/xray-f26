@@ -20,6 +20,15 @@ static volatile int  requested_threshold = 0;
 
 static volatile bool home_requested = false;
 
+/* true only while parked in STOP MACHINE (the 60 min "nothing happened" power-down).
+   then a JOG may power the drivers back up. after a STOP / e-stop / error it stays false,
+   so those still need HOME */
+static bool jog_can_wake = false;
+
+void jog_allow_wake(bool allow) {
+    jog_can_wake = allow;
+}
+
 
 
 /* letter from the app --> axis index for the motion planner. -1 = not a real axis */
@@ -143,6 +152,14 @@ int jog_command(const char *line) {
 
     // hand it to the motion planner. returns right away, the move runs in the background
     int ret = motion_planner_jog((enum axis_id)axis, dir, (uint32_t)steps);
+    if (ret == -EPERM && jog_can_wake && !motors_powered()) {
+        // powered down by the idle timeout (not a STOP / error): wake up and try again.
+        // power_up() checks the e-stop + latch itself and refuses if they're not OK
+        printk("JOG: waking up from STOP MACHINE\n");
+        if (power_up() == 0) {
+            ret = motion_planner_jog((enum axis_id)axis, dir, (uint32_t)steps);
+        }
+    }
     if (ret == -EBUSY) {
         printk("ERR BUSY\n");               // already moving, send STOP or wait
         return -1;

@@ -5,8 +5,8 @@
 #include <stdint.h>       // uint32_t
 #include "raster.h"       // struct face (and stepgen.h comes along with it)
 
-#define JOG_INTERVAL_US   1000
-#define JOG_MAX_STEPS     8000
+#define JOG_INTERVAL_US   STEP_US(500)    // same speed in both step modes (~78 mm/s X/Y)
+#define JOG_MAX_STEPS     STEPS(8000)      // same max distance (~628 mm X/Y)
 
 int  motion_planner_init(void);
 int  motion_planner_jog(enum axis_id axis, int dir, uint32_t steps);

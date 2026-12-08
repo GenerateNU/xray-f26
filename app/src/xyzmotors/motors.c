@@ -30,6 +30,8 @@
 #define EN_OUT_BIT      0x80  
 
 #define MICROSTEP_1_4 0x04
+#define FULL_STEP_71  0x01   // full step, coils at 71% (same torque as the microstep table; 0x00 = 100%, hotter)
+#define STEP_MODE_REG (FULL_STEP ? FULL_STEP_71 : MICROSTEP_1_4)   // FULL_STEP lives in stepgen.h
 #define EN_AUTO_BIT 0x01
 
 /* 
@@ -50,15 +52,15 @@ Z AXIS
 // VREF / current
 #define DRV_REG_CTRL11   0x0E   // TRQ_DAC: the current dial (0-255)
 #define DRV_REG_CTRL13   0x10   // VREF_INT_EN lives in bit 1
-#define TRQ_DAC_VALUE    0x80
+#define TRQ_DAC_VALUE    0x60
 //#define TRQ_DAC_VALUE    0x97
 #define DRV_REG_CTRL10   0x0D   // ISTSL: holding current
 #define ISTSL_VALUE      TRQ_DAC_VALUE   // same as moving current (for now)
 #define CTRL13_VREF_INT  0x12   // internal 3.3V reference on (bit 1), rest at default
 
-/* IDLE POWER (option C): X/Y are fully released when idle (release_when_idle + motors_rest).
-   Z is never released (gravity): the driver's standstill current reduction drops it to
-   Z_HOLD_VALUE (~70% of run) on its own ~64 ms after the last step. values from TRQDAC.md */
+/* IDLE POWER: X, Y and Z are all fully released when idle (release_when_idle + motors_rest).
+   before Z is released (1 s after its last step), the driver's standstill current reduction
+   drops it to Z_HOLD_VALUE (~70% of run) ~64 ms after the last step. values from TRQDAC.md */
 #define DRV_REG_CTRL12   0x0F                          // EN_STSL lives in bit 7
 #define CTRL12_STSL_ON   0xA0                          // EN_STSL = 1, rest at default (0x20)
 #define Z_HOLD_VALUE     ((TRQ_DAC_VALUE * 7) / 10)    // Z holding current, ~70% of TRQ_DAC_VALUE
@@ -67,8 +69,8 @@ Z AXIS
 /*
     motor --> 200 full steps per rev x microstepping ( to match the uh dm542t dip switches)
 */
-#define FULL_STEPS_PER_REV 200 
-#define MICROSTEPS 4
+#define FULL_STEPS_PER_REV 200
+// MICROSTEPS comes from stepgen.h (FULL_STEP switch)
 #define STEPS_PER_REV (FULL_STEPS_PER_REV * MICROSTEPS)
 
 
@@ -139,8 +141,8 @@ static int drv_read_reg(const struct axis *axis, uint8_t addy, uint8_t *value) {
 
 static int drv_configure(const struct axis *axis) {
 
-    // set the microstepping to 1/4
-    if (drv_write_reg(axis, DRV_REG_CTRL2, MICROSTEP_1_4) != 0) {
+    // step mode: full step or 1/4 microstepping (FULL_STEP in stepgen.h)
+    if (drv_write_reg(axis, DRV_REG_CTRL2, STEP_MODE_REG) != 0) {
         printk("ERROR! %s axis failed to set microstepping \n", axis->name);
         return -1;
     }
@@ -416,10 +418,10 @@ bool motors_hw_ok(void) {
    CAREFUL: with ENA low the motor can be turned by hand / pushed. if a carriage
    gets moved while released, the position is wrong until the next HOME.
 
-   Z is NOT released: it carries the sensor and could drop under gravity with no
-   holding current. only set it true once you've checked the 30:1 gearbox can't
-   be back-driven (power on, release, push down on Z: does it move?). */
-static const bool release_when_idle[3] = { true, true, false };   // X, Y, Z
+   Z IS released too now. it carries the sensor, so this relies on the 30:1 gearbox
+   not being back-driven: if Z sags / drops when released, set Z back to false
+   (test: power on, let Z release, push down on Z: does it move?). */
+static const bool release_when_idle[3] = { true, true, true };    // X, Y, Z
 
 #define WAKE_SETTLE_MS  10      // after ENA high: let the coil current come up before stepping
 
@@ -567,7 +569,7 @@ int axis_enable_debug(const struct axis *axis)
     drv_read_reg(axis, DRV_REG_CTRL1, &value);
     printk("[diag]   CTRL1=0x%02X (want 0x%02X)\n", value, CTRL1_DEFAULT | EN_OUT_BIT);
     drv_read_reg(axis, DRV_REG_CTRL2, &value);
-    printk("[diag]   CTRL2=0x%02X (want 0x%02X)\n", value, MICROSTEP_1_4);
+    printk("[diag]   CTRL2=0x%02X (want 0x%02X)\n", value, STEP_MODE_REG);
     drv_read_reg(axis, DRV_REG_CTRL11, &value);
     printk("[diag]   CTRL11=0x%02X (want 0x%02X)\n", value, TRQ_DAC_VALUE);
     drv_read_reg(axis, DRV_REG_CTRL13, &value);

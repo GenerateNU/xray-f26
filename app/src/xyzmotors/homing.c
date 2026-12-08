@@ -19,12 +19,12 @@ struct home_cfg {
 };
 
 static const struct home_cfg home_cfg[AXIS_COUNT] = {
-    [AXIS_X] = { .toward_dir = 0, .approach_us = 19600, .slow_us = 39200,
-                 .backoff_steps = 127,  .max_steps = 32000  },   // ~4 mm/s, then ~2 mm/s
-    [AXIS_Y] = { .toward_dir = 0, .approach_us = 19600, .slow_us = 39200,
-                 .backoff_steps = 127,  .max_steps = 32000  },
-    [AXIS_Z] = { .toward_dir = 0, .approach_us = 830,   .slow_us = 1660,
-                 .backoff_steps = 3008, .max_steps = 450000 },
+    [AXIS_X] = { .toward_dir = 0, .approach_us = STEP_US(19600), .slow_us = STEP_US(39200),
+                 .backoff_steps = STEPS(127),  .max_steps = STEPS(32000)  },   // ~4 mm/s, then ~2 mm/s
+    [AXIS_Y] = { .toward_dir = 0, .approach_us = STEP_US(19600), .slow_us = STEP_US(39200),
+                 .backoff_steps = STEPS(127),  .max_steps = STEPS(32000)  },
+    [AXIS_Z] = { .toward_dir = 0, .approach_us = STEP_US(830),   .slow_us = STEP_US(1660),
+                 .backoff_steps = STEPS(3008), .max_steps = STEPS(450000) },
 };
 
 /* STOP from the app, e-stop, or drivers off = give up on homing right now */

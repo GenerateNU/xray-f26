@@ -5,7 +5,7 @@
 
 
 #define FULL_STEPS_PER_REV  200          // 1.8° motor
-#define MICROSTEPS          4            // 1/4 microstepping
+// MICROSTEPS comes from stepgen.h (FULL_STEP switch), via raster.h
 #define PI_F                3.14159265f
 
 #define XY_PINION_MM        20.0f
@@ -26,38 +26,38 @@ static const float steps_per_mm[3] = {
 static const struct face face_table[5] = {
     {   // face 1: top (sweep X, step over Y)
         .sweep_axis = AXIS_X, .step_axis = AXIS_Y,
-        .sweep_steps = 6000,  .row_spacing = 200,  .rows = 3,
+        .sweep_steps = STEPS(6000),  .row_spacing = STEPS(200),  .rows = 3,
         .start_dir = 1,       .step_dir = 1,    // X: 0 = right, 1 = left. starts at the RIGHT corner, so sweep left first
-        .sweep_interval_us = 3142, .step_interval_us = 3142,
-        .start_pos = { 1000, 1000, 0 },     // TODO: real corner (needs the face sizes + standoff)
+        .sweep_interval_us = STEP_US(3142), .step_interval_us = STEP_US(500),     // Y step-over at jog speed (~157 mm/s)
+        .start_pos = { STEPS(1000), STEPS(1000), STEPS(0) },     // TODO: real corner (needs the face sizes + standoff)
     },
     {   // face 2: front (sweep X, step over Z)
         .sweep_axis = AXIS_X, .step_axis = AXIS_Z,
-        .sweep_steps = 6000,  .row_spacing = 4700, .rows = 3,   // 4700 Z steps ≈ 15.6 mm
+        .sweep_steps = STEPS(6000),  .row_spacing = STEPS(4700), .rows = 3,   // 4700 Z steps ≈ 15.6 mm
         .start_dir = 1,       .step_dir = 1,    // X: sweep left first (from the right corner)
-        .sweep_interval_us = 3142, .step_interval_us = 1000,    // Z slow for testing
-        .start_pos = { 1000, 1000, 0 },     // TODO: real corner (needs the face sizes + standoff)
+        .sweep_interval_us = STEP_US(3142), .step_interval_us = STEP_US(1000),    // Z slow for testing
+        .start_pos = { STEPS(1000), STEPS(1000), STEPS(0) },     // TODO: real corner (needs the face sizes + standoff)
     },
     {   // face 3: right (sweep Y, step over Z)
         .sweep_axis = AXIS_Y, .step_axis = AXIS_Z,
-        .sweep_steps = 6000,  .row_spacing = 4700, .rows = 3,
+        .sweep_steps = STEPS(6000),  .row_spacing = STEPS(4700), .rows = 3,
         .start_dir = 1,       .step_dir = 1,
-        .sweep_interval_us = 3142, .step_interval_us = 1000,
-        .start_pos = { 1000, 1000, 0 },     // TODO: real corner (needs the face sizes + standoff)
+        .sweep_interval_us = STEP_US(500), .step_interval_us = STEP_US(1000),
+        .start_pos = { STEPS(1000), STEPS(1000), STEPS(0) },     // TODO: real corner (needs the face sizes + standoff)
     },
     {   // face 4: back (sweep X, step over Z)
         .sweep_axis = AXIS_X, .step_axis = AXIS_Z,
-        .sweep_steps = 6000,  .row_spacing = 4700, .rows = 3,
+        .sweep_steps = STEPS(6000),  .row_spacing = STEPS(4700), .rows = 3,
         .start_dir = 1,       .step_dir = 1,    // X: sweep left first (from the right corner)
-        .sweep_interval_us = 3142, .step_interval_us = 1000,
-        .start_pos = { 1000, 1000, 0 },     // TODO: real corner (needs the face sizes + standoff)
+        .sweep_interval_us = STEP_US(3142), .step_interval_us = STEP_US(1000),
+        .start_pos = { STEPS(1000), STEPS(1000), STEPS(0) },     // TODO: real corner (needs the face sizes + standoff)
     },
     {   // face 5: left (sweep Y, step over Z)
         .sweep_axis = AXIS_Y, .step_axis = AXIS_Z,
-        .sweep_steps = 6000,  .row_spacing = 4700, .rows = 3,
+        .sweep_steps = STEPS(6000),  .row_spacing = STEPS(4700), .rows = 3,
         .start_dir = 1,       .step_dir = 1,
-        .sweep_interval_us = 3142, .step_interval_us = 1000,
-        .start_pos = { 1000, 1000, 0 },     // TODO: real corner (needs the face sizes + standoff)
+        .sweep_interval_us = STEP_US(3142), .step_interval_us = STEP_US(1000),
+        .start_pos = { STEPS(1000), STEPS(1000), STEPS(0) },     // TODO: real corner (needs the face sizes + standoff)
     },
 };
 

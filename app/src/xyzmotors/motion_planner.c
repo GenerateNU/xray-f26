@@ -18,7 +18,7 @@ static volatile bool scanning = false;
    - a move turns on ONLY the axes it steps (motors_wake(mask))
    - each axis has its own timer: IDLE_RELEASE_MS after ITS last step it's turned off,
      even mid-scan (e.g. X goes off during a long Z step-over, back on for the next sweep)
-   - Z is never released (gravity): it holds at the reduced standstill current instead
+   - Z is released too (relies on the 30:1 gearbox holding it up: see release_when_idle)
    must be longer than short pauses inside a sequence (homing waits 600 ms between moves,
    face 1's Y step-over is ~0.6 s) so an axis isn't toggled off/on for nothing */
 #define IDLE_RELEASE_MS 1000
@@ -73,7 +73,7 @@ void motion_planner_idle_tick(void) {
         if (busy && (moving_mask & BIT(a))) {
             last_motion_ms[a] = now;        // stepping right now: keep its timer fresh
         } else if (now - last_motion_ms[a] > IDLE_RELEASE_MS) {
-            motors_rest_axis(a);            // does nothing if already off (or Z)
+            motors_rest_axis(a);            // does nothing if already off
         }
     }
 }
@@ -144,7 +144,7 @@ static int run_move_and_wait(const struct move *move) {
 
 
 /* travel speed per axis (~12.5 mm/s, gentle for testing) */
-static const uint32_t travel_us[3] = { 6284, 6284, 266 };   // X, Y, Z
+static const uint32_t travel_us[3] = { STEP_US(6284), STEP_US(6284), STEP_US(266) };   // X, Y, Z
 
 /* drive to a target position, ONE axis at a time: Z first, then X, then Y */
 static int travel_to(const int32_t target[3]) {
