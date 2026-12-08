@@ -359,6 +359,7 @@ int main(void)
             // CASE CRITICAL: shut down + tell the app (only once)
             if (!error_handled) {
                 safe_trigger();
+                pan_tilt_estop();                       // stop pan + tilt on the Motor Board too (CAN)
                 serial_conn_reply("ERR CRITICAL\n");
                 homed = false;
                 error_handled = true;

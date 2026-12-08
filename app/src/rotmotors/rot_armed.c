@@ -11,8 +11,10 @@
         interrupt, straight away: pan + tilt ENABLE LOW, rot_estop = true
         -> any move in progress stops at the next step (ROT_MOVE_ESTOP)
         -> the state machine goes to ERROR and waits
-    ARMED_MOTOR goes active again (re-armed from the app):
+    ARMED_MOTOR goes active again (re-armed: low -> high):
         rot_estop = false, and a HOME command goes into rot_cmd_q
+    CAN ESTOP (motor_pcb_can.c) also sets rot_estop. It stays stopped until the
+    next re-arm on the wire, even if the wire never went low.
         -> the state machine re-homes (positions can't be trusted after a hard stop)
 
     This pin is an INPUT here: the Main Board drives it. main.c must NOT drive PA10.
@@ -55,28 +57,39 @@ static void rot_armed_thread(void *p1, void *p2, void *p3)
     if (!ROT_USE_ARMED_PIN) {
         return;
     }
+
+    bool was_armed = rot_armed();
+    bool reported = false;
+
     while (true) {
         k_sem_take(&rot_armed_sem, K_MSEC(50));    // wakes on a change, or every 50 ms
+        bool armed = rot_armed();
 
-        if (!rot_armed() && !rot_estop) {    // backup, in case the interrupt was missed
+        if (!armed && !rot_estop) {            // backup, in case the interrupt was missed
             rot_estop = true;
             gpio_pin_set_dt(&r1_axis.ena, 0);
             gpio_pin_set_dt(&r2_axis.ena, 0);
         }
 
-        static bool reported = false;
         if (rot_estop && !reported) {
-            printk("[MOTOR BOARD] E-STOP: disarmed, pan + tilt OFF\n");
+            printk("[PAN/TILT] E-STOP: pan + tilt OFF\n");
             reported = true;
         }
 
-        if (rot_estop && rot_armed()) {      // re-armed by the Main Board
+        /*
+            only a RE-ARM (ARMED_MOTOR going low -> high) clears the e-stop.
+            so a CAN ESTOP stays stopped even though the wire still says "armed",
+            until the Main Board re-arms (its power_up() pulses MOTOR_ARM).
+        */
+        if (rot_estop && armed && !was_armed) {
             rot_estop = false;
             reported = false;
-            printk("[MOTOR BOARD] re-armed: re-homing\n");
+            printk("[PAN/TILT] re-armed: re-homing\n");
             struct rot_cmd home = { .type = ROT_CMD_HOME };
             k_msgq_put(&rot_cmd_q, &home, K_NO_WAIT);
         }
+
+        was_armed = armed;
     }
 }
 

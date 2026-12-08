@@ -124,9 +124,22 @@ int send_can_angle(int id, int16_t deg)
     return can_send(can_dev, &frame, K_MSEC(100), NULL, NULL);
 }
 
+/* 0 = no Motor Board connected yet: skip pan/tilt (so a scan doesn't wait 60 s for replies) */
+#define PAN_TILT_ENABLED 1
+
+/* tell the Motor Board to stop pan + tilt NOW (backup to the ARMED wire) */
+void pan_tilt_estop(void)
+{
+    send_can_msg(ESTOP_ID, 1);
+}
+
 /* move tilt, then pan, and wait until both are done. 0 = ok, negative = no reply */
 int move_pan_tilt(int16_t pan_deg, int16_t tilt_deg)
 {
+    if (!PAN_TILT_ENABLED) {
+        return 0;
+    }
+
     k_sem_reset(&tilt_done_sem);
     send_can_angle(TILT_ID, tilt_deg);
     if (k_sem_take(&tilt_done_sem, K_SECONDS(30)) != 0) {

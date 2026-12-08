@@ -56,6 +56,10 @@ void can_rx_motor(void *p1, void *p2, void *p3) {
     }
 }
 
+
+/* (added for pan/tilt) nothing else starts the CAN receive thread, so it starts here */
+K_THREAD_DEFINE(can_rx_motor_tid, 1024, can_rx_motor, NULL, NULL, NULL, 5, 0, 0);
+
 static void tx_done(const struct device *dev, int error, void *user_data)
 {
     if (error != 0) {

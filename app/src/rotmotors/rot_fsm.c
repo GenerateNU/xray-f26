@@ -179,7 +179,9 @@ static enum rot_move_result go_to_face(int face)
 
 static enum state state_homing(void)
 {
-    if (!motors_on && motors_enable() != 0) {
+    // always (re)enable here: after an e-stop the ENABLE pins were turned off
+    // behind the state machine's back (rot_armed.c), even if motors_on still says true
+    if (motors_enable() != 0) {
         report("homing failed: a motor driver didn't turn on");
         return STATE_ERROR_CRITICAL;
     }
@@ -275,7 +277,9 @@ static enum state state_task(void)
         }
 
         // tell the Main Board it's done, and where it ended up
-        send_can_angle(is_pan ? PAN_DONE_ID : TILT_DONE_ID, (int16_t)*pos);
+        // rounded to the nearest degree (e.g. 29.7 -> 30: the tilt moves in 0.9 deg steps)
+        send_can_angle(is_pan ? PAN_DONE_ID : TILT_DONE_ID,
+                       (int16_t)(*pos + (*pos >= 0 ? 0.5 : -0.5)));
         printk("%s now at %.1f deg\n", is_pan ? "Pan" : "Tilt", *pos);
         return STATE_TASK_COMPLETED;
     }
