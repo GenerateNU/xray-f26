@@ -30,5 +30,14 @@ int axis_enable(const struct axis *axis);
 
 int axis_move(const struct axis *axis, int steps, int dir, uint32_t step_interval_us);
 
-void safe_trigger(void);
+void safe_trigger(void);              // all motors off (also clears motors_powered)
+
+int  power_up(void);                  // motor power + configure/check X, Y, Z (paced). coils stay OFF. 0 = ok
+bool motors_powered(void);            // true between a good power_up() and the next safe_trigger()
+bool motors_hw_ok(void);              // live pins: e-stop released AND power latch armed
+
+int  motors_wake(uint8_t axis_mask);  // ENA high on just these axes (BIT(0)=X, BIT(1)=Y, BIT(2)=Z). 0 = ready
+void motors_rest_axis(int axis_index);// ENA low on one axis, if it may be released (not Z)
+void motors_rest(void);               // ENA low on every axis allowed to release (not Z)
+
 #endif

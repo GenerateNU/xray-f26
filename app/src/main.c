@@ -1,105 +1,120 @@
-// #include <stdio.h>
+#include <stdio.h>
+#include <stdint.h>
+
 #include <zephyr/kernel.h>
-#include "motors.h"
-// zephyr/device.h is included eventually through kernel.h
 #include <zephyr/drivers/gpio.h>
+
+#include "xyzmotors/motors.h"
+#include "xyzmotors/motion_planner.h"
+#include "xyzmotors/motion_commands.h"
+#include "xyzmotors/serial_conn.h"
+#include "xyzmotors/raster.h"
+#include "xyzmotors/diag.h"
+#include "xyzmotors/motor_limit.h"      // limit switch + e-stop ISRs + flags
+#include "xyzmotors/homing.h"           // home_all()
 
 
 #define USER_NODE DT_PATH(zephyr_user)
 static const struct gpio_dt_spec fw_status_pin = GPIO_DT_SPEC_GET(USER_NODE, fwe_status_led_gpios);
 
 
+/* ---- PROTOCOL PLACEHOLDERS: swap once confirmed with Deven ----
+   each one is followed by the face number, e.g. "START 2\n" ... "END 2\n" */
+#define MSG_FACE_START   "START"
+#define MSG_FACE_END     "END"
+#define MSG_HOMED        "HOMED\n"
+
+/* send "<what> <face>\n" to the app, e.g. "END 3\n" */
+static void reply_face(const char *what, int face) {
+    char msg[16];
+    snprintf(msg, sizeof(msg), "%s %d\n", what, face);
+    serial_conn_reply(msg);
+}
+
+/* CASE TASK COMPLETED: how long to wait for a new command before shutting down */
+#define TASK_DONE_TIMEOUT_MS   (60 * 60 * 1000)    // 60 minutes
+
+#define AUTO_HOME_ON_BOOT  0     // 0 = start in IDLE (first bring-up), 1 = home at boot (normal)
+
+/* SKIP_HOMING (single-face bring-up): 1 = never run home_all().
+   - the board counts as homed from boot, so SCAN is accepted
+   - HOME just powers up + replies HOMED, no motion
+   - a SCAN starts from wherever the gantry is right now: JOG to the face's
+     start corner first. (that spot is taken as face->start_pos, so travel_to()
+     doesn't move, and the raster runs from there)
+   limit switches + e-stop still stop everything. set back to 0 once homing is tested. */
+#define SKIP_HOMING        1
+
+#if SKIP_HOMING
+/* "you are at this face's start corner": travel_to() then has nothing to do */
+static void assume_at_face_start(const struct face *f) {
+    for (int a = 0; a < AXIS_COUNT; a++) {
+        stepgen_set_position(a, f->start_pos[a]);
+    }
+}
+#endif
+
+/* can a SCAN start right now?
+   normal:      only once homed (a STOP clears homed -> app has to HOME again)
+   SKIP_HOMING: homing is fake anyway, so a STOP doesn't matter: if the drivers are
+                off, just power them back up. false only if that fails (e-stop pressed) */
+static bool scan_ready(bool homed) {
+#if SKIP_HOMING
+    (void)homed;
+    if (motors_powered()) {
+        return true;
+    }
+    printk("SKIP_HOMING: drivers off (after STOP?), powering up for the scan\n");
+    return power_up() == 0;
+#else
+    return homed;
+#endif
+}
+
+/* ---- POWER-UP PACING: don't slam everything on at once ----
+   (the per-axis stagger + rail settle delays live in power_up(), motors.c) */
+#define BOOT_STEP_DELAY_MS     100   // pause between each boot stage (pins settle, logs readable)
+
+
+/* ======================= THE STATES (our FSM) ======================= */
+enum main_state {
+    STATE_HOMING,           // CASE HOMING
+    STATE_IDLE,             // CASE IDLE
+    STATE_TASK,             // CASE TASK (scan)
+    STATE_TASK_COMPLETED,   // CASE TASK COMPLETED
+    STATE_ERROR,            // CASE ERROR (critical)
+    STATE_STOP_MACHINE,     // CASE STOP MACHINE
+};
+
+
+/* any driver reporting a fault? (nFAULT is active low, so 1 = FAULT) */
+static bool any_driver_fault(void) {
+    return gpio_pin_get_dt(&x_axis.nfault) == 1 ||
+           gpio_pin_get_dt(&y_axis.nfault) == 1 ||
+           gpio_pin_get_dt(&z_axis.nfault) == 1;
+}
+
+/* anything critical while waiting? (IDLE + TASK COMPLETED)
+   nFAULT only counts while powered: with motor power cut (after a STOP) the drivers can
+   report undervoltage, which isn't a real fault */
+static bool critical_problem(void) {
+    // !motors_hw_ok(): e-stop pressed or power latch dropped, even if the ISR edge was missed
+    return (motors_powered() && (any_driver_fault() || !motors_hw_ok())) ||
+           limit_any_hit() || estop_triggered();
+}
+
+/* app asked to HOME. after a STOP the drivers are off: turn them back on first */
+static enum main_state begin_homing(void) {
+    if (motors_powered() || power_up() == 0) {
+        return STATE_HOMING;
+    }
+    return STATE_ERROR;                     // couldn't power up (e-stop still pressed?)
+}
+
 
 int main(void)
 {
-    /*
-
-    ISRs: 
-        ISRs will be active thorughout the code and will be alive in any part of the states. 
-        used for: limit switches, e-stop, and nfault handling 
-
-
-    CASE HOMING 
-        we begin the homing state, where we calibrate our motors. 
-        calibrate from the zmotor --> x motor --> y motor.
-
-        check: are all the motors homed in n time? 
-            no? ERROR. 
-        
-    <EXIT WHEN> HOMING SUCCESS --> CASE IDLE
-
-    CASE IDLE
-    we wait until we are given an command from the app 
-    we will be using an ISR to look out for a command from the app. 
-
-    <EXIT WHEN> TASK GIVEN --> CASE TASK 
-
-    CASE TASK
-        CASE SCAN/JOG:  
-            [COMMAND PARSER]
-                turns raw serial messages into strucutred formats: 
-                    SCAN: 
-                        SCAN + face list
-                    JOG: 
-                        JOG + axis/direction
-
-            <EXIT WHEN> all messages are turned into a structured format --> MOTION COMMANDS
-
-            [MOTION COMAMNDS] 
-                SCAN: 
-                    turns the structured command into target positions (mm -> steps).
-                    
-                JOG: 
-                    this part translates arrow keys --> movement of the motors 
-
-            <EXIT WHEN> all motion commands are clarified --> MOTION PLANNER
-
-            [MOTION PLANNER] 
-                SCAN: 
-                    takes in the return values from the motion commands are fed into the motion planner. 
-                    Uses that info + raster sweep to complete the scans. 
-                    FOR MULTIPLE FACES SCAN: calculates the order of the faces that needs to be scanned. 
-                    ALSO, coordiantes multi-axis scans 
-
-                JOG: 
-                    simple single axis movement corresponding to the commands given from the app. 
-            
-            <EXIT WHEN> there is a full & complete motion plan for the motors --> MOTION EXECUTOR
-                    
-
-            [MOTION EXECUTOR]
-                SCAN & JOG: 
-                    takes in the return values from the motion planner and actually executes the motion.
-                    configures the DRV8462 at startup, sends commands to the zephyr's built in stepper motor api that sends the signals to
-                    our motor drivers. 
-
-            <EXIT WHEN> all motion commands are executed --> CASE TASK COMPLETED
-
-
-        CASE TASK COMPLETED
-            we set a time limit (2 minutes) and poll to make sure that we don't get any additional commands from the app. 
-        
-        <EXIT WHEN> either: 
-            1. we get a new command from the app --> CASE TASK
-            2. we don't get any new commands from the app after time limit--> CASE STOP MACHINE
-
-        CASE ERROR 
-            split into 2 seperate conditions
-                CASE CRITICAL
-                (e-stop/limit switch/nfault)
-                    machine is shut down and the user is notified of the error.
-                
-                <EXIT WHEN> user does a full reset --> CASE HOMING
-                
-                CASE NON-CRITICAL
-                (radiation)
-                    machine is not shut down, but the user is notified of the error.
-                
-                <EXIT WHEN> problamtic area is rescanned, and is normal --> CASE TASk
-
-        CASE STOP MACHINE
-            motor z is lowered down and the power is shut down 
-    */
+    diag_print_reset_cause();               // DIAG: why did we last reset? (brown-out / watchdog / fault / pin)
 
     gpio_pin_configure_dt(&fw_status_pin, GPIO_OUTPUT_INACTIVE);
     for (int i = 0; i < 3; i++) {          // 3 quick blinks = "I just booted"
@@ -109,188 +124,271 @@ int main(void)
         k_msleep(100);
     }
     k_msleep(1000);
-    
-    
 
-    if (axis_setup(&x_axis) != 0) {
+    /* ======================= BOOT: get everything ready ======================= */
+
+    // step timer FIRST: safe_trigger() calls stepgen_stop(), and any setup
+    // failure below calls safe_trigger()
+    if (motion_planner_init() != 0) {
         return 0;
     }
-    if (axis_setup(&y_axis) != 0) {
+    k_msleep(BOOT_STEP_DELAY_MS);
+
+    // axis pins + SPI (drivers stay asleep and disabled here)
+    if (axis_setup(&x_axis) != 0 ||
+        axis_setup(&y_axis) != 0 ||
+        axis_setup(&z_axis) != 0) {
         return 0;
     }
-    if (axis_setup(&z_axis) != 0) {
-        return 0;
-    }
+    k_msleep(BOOT_STEP_DELAY_MS);
 
-    if (motor_power() != 0) return 0;  
-
-    if (axis_enable(&z_axis) != 0) {
-        return 0;
-    }
-
-
-    //axis_move(&z_axis, 1600, 1, 500);
-    //axis_move(&z_axis, 1600, 0, 500);
-
-    gpio_pin_configure_dt(&fw_status_pin, GPIO_OUTPUT_INACTIVE);
-
-     while (true) {
-        if (gpio_pin_get_dt(&z_axis.nfault) == 1) {   // driver says FAULT
-            gpio_pin_toggle_dt(&fw_status_pin);
-            k_msleep(100);                            // fast blink = fault
-            continue;                                 // skip moving, check again
-        }
-
-        axis_move(&z_axis, 1600, 1, 500);
-        gpio_pin_set_dt(&fw_status_pin, 1);
-        k_msleep(250);
-        axis_move(&z_axis, 1600, 0, 500);
-        gpio_pin_set_dt(&fw_status_pin, 0);
-        k_msleep(250);
-#include <zephyr/device.h>
-#include <zephyr/drivers/uart.h>
-#include <zephyr/sys/printk.h>
-#include <zephyr/sys/ring_buffer.h>
-
-#define RADIATIONINDEX 1
-#define CEHCKSUMINDEX 2
-
-#define STX 0x02
-#define ETX 0x03
-/// ask about this and overlays
-static const struct device *uart_feather = DEVICE_DT_GET(DT_NODELABEL(usart1));
-
-//single buffer for now
-RING_BUF_DECLARE(bufA, 128);
-// buffer with only radiation data
-RING_BUF_DECLARE(bufRad, 20);
-K_SEM_DEFINE(semFeather, 0, 1);
-
-volatile uint8_t threshold = 1; // need to figure out how the app can change this value.
-
-void feather_rx_uart_cb(const struct device *dev, void *user_data) {
-    uint8_t buf[20];
-    int num_bytes;
-    
-    uart_irq_update(dev);
-
-    // keep putting into buffer, give semaphore
-    while (uart_irq_rx_ready(dev)) {
-        num_bytes = uart_fifo_read(dev, buf, sizeof(buf));
-        if (num_bytes > 0) {
-            ring_buf_put(&bufA, buf, num_bytes);
-            k_sem_give(&semFeather);
-        }
-    }
-}
-
-int parse_packet(uint8_t frame[]) {
-    // the frame is structured as STX radiation checksum ETX
-    // checksum is raditation value plus STX (2)
-    uint8_t checksumVal = frame[CEHCKSUMINDEX]; 
-    uint8_t checksum = (STX + frame[RADIATIONINDEX]);
-    uint8_t radiation = frame[RADIATIONINDEX];
-
-    if (checksumVal != checksum) {
-        return -1;
-    }
-
-    if (radiation >= threshold ) {
-        // activate interupt.
-        // irq_enable(IRQ_Radiation);
-    }
-
-    printk("%d\n", radiation);
-
-    // single buffer for now
-    ring_buf_put(&bufRad, &radiation, sizeof(radiation));
-
-    /* double buffer
-    if (ring_buf_space_get(&bufA) == 0) {
-         printk("Buffer B");
-        ring_buf_put(&bufB, radiation, 1);
-    } else {
-        printk("Buffer A");
-        ring_buf_put(&bufA, radiation, 1);
-    }
+    /*
+        ISRs stay active in every state.
+        used for: limit switches and e-stop. (nFAULT is polled in IDLE for now: any_driver_fault)
     */
-    return 0;
-}
-
-void buf_reader(void *p1, void *p2, void *p3) {
-    uint8_t buf[32];
-    uint8_t packet[4];
-    int packetLen = 0;
-
-    while (1) {
-        k_sem_take(&semFeather, K_FOREVER);
-
-        int num_bytes;
-        while ((num_bytes = ring_buf_get(&bufA, buf, sizeof(buf))) > 0) {
-            for (int i = 0; i < num_bytes; i++) {
-                uint8_t b = buf[i];
-
-                if (packetLen == 0) {          // waiting for start
-                    if (b == STX) {
-                        packet[packetLen++] = b;
-                    }
-                    continue;
-                }
-
-                packet[packetLen++] = b;       // STX, rad, checksum, ETX
-                if (packetLen == 4) {
-                    if (b == ETX) {
-                        parse_packet(packet);  // checksum checked inside
-                    }
-                    packetLen = 0;             // reset for next STX
-                }
-            }
-        }
+    // limit switch ISRs: AFTER axis_setup (axis_setup configures the limit pins too)
+    if (limits_init() != 0) {
+        return 0;
     }
-}
+    k_msleep(BOOT_STEP_DELAY_MS);
 
-K_THREAD_DEFINE(reader, 1024, buf_reader, NULL, NULL, NULL, 5, 0, 0);
-
-int feather_serial_isr_init(void) {
-    // setup
-    if (!device_is_ready(uart_feather)) {
-        return -1;
+    // motor power + axis enable (paced inside power_up)
+    if (power_up() != 0) {
+        return 0;
     }
 
-    uart_irq_callback_user_data_set(uart_feather, feather_rx_uart_cb, NULL);
-    uart_irq_rx_enable(uart_feather);
+    // e-stop ISR: AFTER power_up (ESTOP_STATUS is low until MOTION_EN is on)
+    if (estop_init() != 0) {
+        printk("ERROR! e-stop pin not ready\n");
+        safe_trigger();
+        return 0;
+    }
+    k_msleep(BOOT_STEP_DELAY_MS);
 
-    return 0;
+    if (serial_conn_init() != 0) {
+        printk("ERROR! PC serial not ready\n");
+        safe_trigger();
+        return 0;
+    }
 
-}
-
-int main(void)
-{
-    printk("starting\n");
-    feather_serial_isr_init();
+    enum main_state state = AUTO_HOME_ON_BOOT ? STATE_HOMING : STATE_IDLE;
+    bool homed = SKIP_HOMING;               // can't scan until this is true (SKIP_HOMING: pretend we are)
+    int face = 0, threshold = 0;            // the scan the app asked for
+    int64_t done_since = 0;                 // when the last task finished (for the 60 min timeout)
+    bool error_handled = false;             // only shut down once per error
 
     while (true) {
-        /* switch (state) {
-            case STATE_IDLE:
-                wait for command from the app to start scanning.
-            case STATE_TESTING:
-                test trying to read data
-                the data will be stored in a buffer.
-            case STATE_MONITORING:
-                move motors and scan for radiation, continue to read data
-                move motors left to right and then right to left row by row.
-                when done with one face, rotate to another face.
-            case STATE_RESCAN:
-                reconfirm radiation level reading,
-                move motors to scan the area agai.
-                after confirmation, switch back to STATE_MONITORING
-            case STATE_CLEANUP:
-                clean up after done with scanning, 
-                move motors to home whith limit siwtches.
-                send report to the app
-                switch to STATE_IDLE
-           }
-        */
-       k_msleep(100);
+        switch (state) {
+
+        case STATE_HOMING:
+/*
+    CASE HOMING
+        calibrate the motors: Z --> X --> Y.
+        all homed in time? no --> ERROR.
+
+    <EXIT WHEN> HOMING SUCCESS --> CASE IDLE
+*/
+#if SKIP_HOMING
+            printk("SKIP_HOMING: not moving, current spot is home\n");
+            if (true) {
+#else
+            if (home_all() == 0) {
+#endif
+                homed = true;
+                printk("HOMED\n");
+                serial_conn_reply(MSG_HOMED);           // tell the app: safe to send SCAN now
+                state = STATE_IDLE;
+            } else {
+                homed = false;
+                state = STATE_ERROR;        // homing timed out (or got stopped)
+            }
+            break;
+
+
+        case STATE_IDLE:
+/*
+    CASE IDLE
+        wait for a command from the app.
+        JOG runs right here: it's non-blocking, stepgen does it in the background.
+
+    <EXIT WHEN> TASK GIVEN --> CASE TASK
+*/
+            handle_app_command();   // read ONE command (if there is one), handle it, reply OK/ERR
+
+            // drivers off (STOP calls safe_trigger)? then the position can't be trusted
+            if (!motors_powered()) {
+                homed = false;
+            }
+
+            if (home_request_take()) {          // app asked to home
+                state = begin_homing();
+                break;
+            }
+
+            // something went wrong while sitting here? (critical)
+            if (critical_problem()) {
+                state = STATE_ERROR;
+                break;
+            }
+
+            // did the app ask for a scan?
+            if (scan_request_take(&face, &threshold)) {
+                if (!scan_ready(homed)) {
+                    serial_conn_reply("ERR NOT_HOMED\n");
+                } else {
+                    state = STATE_TASK;
+                }
+            }
+            break;
+
+
+        case STATE_TASK: {
+/*
+    CASE TASK
+        [COMMAND PARSER] + [MOTION COMMANDS]: already done in scan_command() (motion_commands.c)
+            raw serial --> structured command --> target positions (mm -> steps)
+        [MOTION PLANNER] + [MOTION EXECUTOR]: motion_planner_scan()
+            travel to the face's start corner, raster_build, then run each move
+            through stepgen --> DRV8462s.
+        multi-face: the APP sends one face per frame, so we do one face per TASK.
+
+    <EXIT WHEN> all motion commands are executed --> CASE TASK COMPLETED
+*/
+            reply_face(MSG_FACE_START, face);                     // tell the app: starting this face
+
+#if SKIP_HOMING
+            assume_at_face_start(face_get(face));                 // scan from right here (no travel)
+#endif
+
+            int r = motion_planner_scan(face_get(face));          // STOP still works inside!
+
+            if (r == 0) {
+                reply_face(MSG_FACE_END, face);                   // face done
+                done_since = k_uptime_get();
+                state = STATE_TASK_COMPLETED;
+            } else if (limit_any_hit() || estop_triggered()) {
+                serial_conn_reply("ERR LIMIT\n");                 // limit or e-stop mid-scan = critical
+                state = STATE_ERROR;
+            } else {
+                serial_conn_reply("ERR STOPPED\n");               // STOP / PAUSE / CANCEL from the app
+                state = STATE_IDLE;     // after STOP (drivers off) IDLE clears homed -> app has to HOME
+            }
+            break;
+        }
+
+
+        case STATE_TASK_COMPLETED:
+/*
+    CASE TASK COMPLETED
+        wait up to 60 minutes for another command from the app.
+
+    <EXIT WHEN> either:
+        1. new command from the app --> CASE TASK
+        2. no command before the time limit --> CASE STOP MACHINE
+*/
+            handle_app_command();
+
+            // jogging counts as activity: keep the 60 min power-down timer from firing mid-jog
+            if (motion_planner_busy()) {
+                done_since = k_uptime_get();
+            }
+
+            if (!motors_powered()) {            // STOP while waiting: drivers off, position lost
+                homed = false;
+            }
+
+            if (home_request_take()) {          // app asked to home
+                state = begin_homing();
+                break;
+            }
+
+            // same safety check as IDLE: an e-stop / limit / fault here must not slip into the next scan
+            if (critical_problem()) {
+                state = STATE_ERROR;
+                break;
+            }
+
+            if (scan_request_take(&face, &threshold)) {
+                if (!scan_ready(homed)) {
+                    serial_conn_reply("ERR NOT_HOMED\n");
+                    state = STATE_IDLE;                                   // stopped in between: HOME first
+                } else {
+                    state = STATE_TASK;                                   // 1. new command -> CASE TASK
+                }
+            } else if (k_uptime_get() - done_since > TASK_DONE_TIMEOUT_MS) {
+                state = STATE_STOP_MACHINE;                               // 2. timed out -> CASE STOP MACHINE
+            }
+            break;
+
+
+        case STATE_ERROR:
+/*
+    CASE ERROR
+        CASE CRITICAL (e-stop / limit switch / nFAULT)
+            shut down + notify the user.
+            <EXIT WHEN> user hits REHOME (HOME command) --> CASE HOMING
+
+        CASE NON-CRITICAL (radiation)
+            not shut down, user is notified.
+            <EXIT WHEN> problem area is rescanned and normal --> CASE TASK
+*/
+            // CASE CRITICAL: shut down + tell the app (only once)
+            if (!error_handled) {
+                safe_trigger();
+                serial_conn_reply("ERR CRITICAL\n");
+                homed = false;
+                error_handled = true;
+            }
+
+            handle_app_command();                       // listen for HOME (the REHOME button)
+            if (home_request_take()) {
+                estop_clear();                          // forget the old e-stop
+                limit_clear(AXIS_X);
+                limit_clear(AXIS_Y);
+                limit_clear(AXIS_Z);
+                if (power_up() == 0) {                  // drivers were off: turn them back on
+                    error_handled = false;              // ready for the next error
+                    state = STATE_HOMING;
+                }
+                break;
+            }
+            // TODO: CASE NON-CRITICAL (radiation) is Deven's side, not handled here yet
+            gpio_pin_toggle_dt(&fw_status_pin);         // fast blink = error
+            k_msleep(100);
+            break;
+
+
+        case STATE_STOP_MACHINE:
+/*
+    CASE STOP MACHINE
+        lower motor Z and shut the power down.
+*/
+            // TODO: lower Z (needs the "down" direction + a safe distance) before powering off
+            safe_trigger();
+            homed = false;                          // motors off = position can't be trusted anymore
+            printk("STOP MACHINE: powered down\n");
+
+            // park here until the app asks for something again
+            jog_allow_wake(true);                   // a JOG here powers back up (only from this state)
+            while (true) {
+                handle_app_command();
+                if (motors_powered()) {             // a JOG woke us up: go jog from IDLE
+                    state = STATE_IDLE;             // homed stays false: SCAN still needs HOME (unless SKIP_HOMING)
+                    break;
+                }
+                if (scan_request_take(&face, &threshold) || home_request_take()) {
+                    state = (power_up() == 0) ? STATE_HOMING   // woke up: re-home before scanning
+                                              : STATE_ERROR;
+                    break;
+                }
+                k_msleep(10);
+            }
+            jog_allow_wake(false);
+            // TODO: remember the requested face, so it scans right after re-homing
+            break;
+        }
+
+        motion_planner_idle_tick();     // nothing moved for a while? release X/Y (see motors_rest)
+        k_msleep(10);
     }
 }

@@ -5,6 +5,8 @@
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/spi.h>
 
+#include "stepgen.h"
+#include "motor_limit.h"    // estop_clear()
 
 /*
     This is for the DM542T timing: 
@@ -28,34 +30,47 @@
 #define EN_OUT_BIT      0x80  
 
 #define MICROSTEP_1_4 0x04
+#define FULL_STEP_71  0x01   // full step, coils at 71% (same torque as the microstep table; 0x00 = 100%, hotter)
+#define STEP_MODE_REG (FULL_STEP ? FULL_STEP_71 : MICROSTEP_1_4)   // FULL_STEP lives in stepgen.h
 #define EN_AUTO_BIT 0x01
 
 /* 
 Z AXIS 
 #define DRV_REG_CTRL11   0x0E   // TRQ_DAC: the current dial (0-255)
 #define DRV_REG_CTRL13   0x10   // VREF_INT_EN lives in bit 1
-#define TRQ_DAC_VALUE    0xC9 
+#define TRQ_DAC_VALUE    0xC9  
 #define DRV_REG_CTRL10   0x0D   // ISTSL: holding current
 #define ISTSL_VALUE      TRQ_DAC_VALUE   // same as moving current (for now)
 #define CTRL13_VREF_INT  0x12   // internal 3.3V reference on (bit 1), rest at default
 
+
+//TRQ_DAC_VALUE for Z: 0xC9
+
+// TRQ_DAC_VALUE FOR X: 0xB4, 0x80, 0x20
 
 */
 // VREF / current
 #define DRV_REG_CTRL11   0x0E   // TRQ_DAC: the current dial (0-255)
 #define DRV_REG_CTRL13   0x10   // VREF_INT_EN lives in bit 1
-#define TRQ_DAC_VALUE    0xC9 
-//#define TRQ_DAC_VALUE    0x97 
+#define TRQ_DAC_VALUE    0x60
+//#define TRQ_DAC_VALUE    0x97
 #define DRV_REG_CTRL10   0x0D   // ISTSL: holding current
 #define ISTSL_VALUE      TRQ_DAC_VALUE   // same as moving current (for now)
 #define CTRL13_VREF_INT  0x12   // internal 3.3V reference on (bit 1), rest at default
+
+/* IDLE POWER: X, Y and Z are all fully released when idle (release_when_idle + motors_rest).
+   before Z is released (1 s after its last step), the driver's standstill current reduction
+   drops it to Z_HOLD_VALUE (~70% of run) ~64 ms after the last step. values from TRQDAC.md */
+#define DRV_REG_CTRL12   0x0F                          // EN_STSL lives in bit 7
+#define CTRL12_STSL_ON   0xA0                          // EN_STSL = 1, rest at default (0x20)
+#define Z_HOLD_VALUE     ((TRQ_DAC_VALUE * 7) / 10)    // Z holding current, ~70% of TRQ_DAC_VALUE
 
 
 /*
     motor --> 200 full steps per rev x microstepping ( to match the uh dm542t dip switches)
 */
-#define FULL_STEPS_PER_REV 200 
-#define MICROSTEPS 4
+#define FULL_STEPS_PER_REV 200
+// MICROSTEPS comes from stepgen.h (FULL_STEP switch)
 #define STEPS_PER_REV (FULL_STEPS_PER_REV * MICROSTEPS)
 
 
@@ -76,6 +91,19 @@ static const struct gpio_dt_spec motion_en = GPIO_DT_SPEC_GET(USER_NODE, motion_
 static const struct gpio_dt_spec motor_arm = GPIO_DT_SPEC_GET(USER_NODE, motor_arm_gpios);
 static const struct gpio_dt_spec estop_status = GPIO_DT_SPEC_GET(USER_NODE, estop_pin_gpios);
 static const struct gpio_dt_spec arm_status = GPIO_DT_SPEC_GET(USER_NODE, motor_arm_status_gpios);
+
+/* true only after power_up() got all 3 drivers on. safe_trigger() clears it.
+   anything that moves the motors checks this, so we never "move" with the drivers off. */
+static volatile bool powered = false;
+
+/* is each driver's ENA pin high right now? (see motors_wake / motors_rest) */
+static bool outputs_on[3] = { false, false, false };
+
+bool motors_powered(void) { return powered; }
+
+/* ---- POWER-UP PACING: don't slam everything on at once ---- */
+#define MOTOR_RAIL_SETTLE_MS   250   // after arming motor power: let the rail charge before waking drivers
+#define AXIS_STAGGER_MS        200   // between enabling each driver: spreads out the inrush current
 
 
 static int drv_write_reg(const struct axis *axis, uint8_t addy, uint8_t value) 
@@ -113,17 +141,27 @@ static int drv_read_reg(const struct axis *axis, uint8_t addy, uint8_t *value) {
 
 static int drv_configure(const struct axis *axis) {
 
-    uint8_t value;
-
-    // set the microstepping to 1/4
-    if (drv_write_reg(axis, DRV_REG_CTRL2, MICROSTEP_1_4) != 0) {
+    // step mode: full step or 1/4 microstepping (FULL_STEP in stepgen.h)
+    if (drv_write_reg(axis, DRV_REG_CTRL2, STEP_MODE_REG) != 0) {
         printk("ERROR! %s axis failed to set microstepping \n", axis->name);
         return -1;
     }
 
 
     drv_write_reg(axis, DRV_REG_CTRL11, TRQ_DAC_VALUE);    // 1. set the current
-    drv_write_reg(axis, DRV_REG_CTRL10, ISTSL_VALUE);      // holding current (same for now)
+    if (axis == &z_axis) {
+        // Z: hold at ~70% when stopped (driver does the drop on its own)
+        uint8_t value;
+        drv_write_reg(axis, DRV_REG_CTRL10, Z_HOLD_VALUE);
+        drv_write_reg(axis, DRV_REG_CTRL12, CTRL12_STSL_ON);
+        drv_read_reg(axis, DRV_REG_CTRL12, &value);
+        if (value != CTRL12_STSL_ON) {
+            printk("WARNING! Z standstill reduction readback 0x%02X (want 0x%02X)\n",
+                   value, CTRL12_STSL_ON);       // not fatal: Z just holds at full current
+        }
+    } else {
+        drv_write_reg(axis, DRV_REG_CTRL10, ISTSL_VALUE);  // X/Y: unused (they get released instead)
+    }
     drv_write_reg(axis, DRV_REG_CTRL13, CTRL13_VREF_INT);  // 2. turn on the internal reference
 
     printk("%s axis is configured \n", axis->name);
@@ -164,13 +202,20 @@ const struct axis z_axis = {
     .spi = SPI_DT_SPEC_GET(DT_NODELABEL(driver_z), DRI_SPI_SET),
 };
 
+
 void safe_trigger(void) {
 
     const struct axis *axes[] = { &x_axis, &y_axis, &z_axis };
 
+    powered = false;                // from here on, nothing may move until power_up() again
+
+    // 0. stop sending step pulses FIRST (kills the timer ISR)
+    stepgen_stop();
+
     // 1. driver outputs off (instant, hardware)
     for (int i = 0; i < 3; i++) {
         gpio_pin_set_dt(&axes[i]->ena, 0);
+        outputs_on[i] = false;
     }
 
     gpio_pin_set_dt(&motion_en, 0);
@@ -278,8 +323,9 @@ int axis_enable(const struct axis *axis) {
     }
 
 
-    gpio_pin_set_dt(&axis->ena, 1); // ENABLE MOTOR physcial wire from STM 32--ENable pin on driver
-    drv_write_reg(axis, 0x04, 0x8F);    //EN_OUT on (aka a switch inside the chip)
+    // ENA pin stays LOW here: no coil current. only motors_wake() sets ENA high, right
+    // before a move that uses this axis. (none of the checks below need current flowing)
+    drv_write_reg(axis, 0x04, 0x8F);    //EN_OUT on (aka a switch inside the chip; ENA still gates it)
 
     uint8_t value;
 
@@ -312,9 +358,127 @@ int axis_enable(const struct axis *axis) {
     }        // bit 7 = any fault
 
     
-    printk("%s axis is enabled \n", axis->name);
+    printk("%s axis is configured + checked (coils off) \n", axis->name);
     return 0;
 };
+
+
+/* motor power + enable all 3 axes, one at a time with a pause in between.
+   used at boot, after a critical error / STOP (REHOME), and to wake up after STOP MACHINE */
+int power_up(void) {
+    if (motor_power() != 0) {
+        return -1;
+    }
+    k_msleep(MOTOR_RAIL_SETTLE_MS);
+
+    const struct axis *axes[] = { &x_axis, &y_axis, &z_axis };
+    for (int i = 0; i < 3; i++) {
+        if (axis_enable(axes[i]) != 0) {
+            return -1;                      // axis_enable() already called safe_trigger()
+        }
+        // configured + fault-checked, but no coil current until a move needs this axis
+        // (motors_wake turns it on). axis_enable never sets ENA high; this is just belt + braces
+        gpio_pin_set_dt(&axes[i]->ena, 0);
+        k_msleep(AXIS_STAGGER_MS);
+    }
+
+    // power-up takes ~1 s. was the e-stop hit (or did the latch drop) in that time?
+    // (the e-stop ISR ignores presses while !powered, so check the pins directly here)
+    if (!motors_hw_ok()) {
+        printk("ERROR! e-stop / arm latch dropped during power-up\n");
+        safe_trigger();
+        return -1;
+    }
+
+    estop_clear();                          // button checked released: forget older flags
+                                            // (e.g. from our own safe_trigger dropping MOTION_EN)
+    powered = true;
+    for (int i = 0; i < 3; i++) {
+        outputs_on[i] = false;              // all coils off: each axis turns on when it moves
+    }
+    return 0;
+}
+
+/* LIVE hardware check (schematic: ESTOP_STATUS = PA7, ARMED_STATUS = PC4).
+   ESTOP_STATUS high = e-stop released (and MOTION_EN on).
+   ARMED_STATUS high = the U6 power latch is on.
+   false = the motors have NO power in hardware, whatever the firmware thinks. */
+bool motors_hw_ok(void) {
+    return gpio_pin_get_dt(&estop_status) == 1 &&
+           gpio_pin_get_dt(&arm_status) == 1;
+}
+
+
+/* ======================= IDLE RELEASE =======================
+   drivers only drive the coils while moving (or just finished moving).
+   idle = ENA low = no coil current: cooler motors + drivers, less power.
+   the drivers stay configured and awake, and the step counter (position) is kept,
+   so waking back up is just ENA high again.
+
+   CAREFUL: with ENA low the motor can be turned by hand / pushed. if a carriage
+   gets moved while released, the position is wrong until the next HOME.
+
+   Z IS released too now. it carries the sensor, so this relies on the 30:1 gearbox
+   not being back-driven: if Z sags / drops when released, set Z back to false
+   (test: power on, let Z release, push down on Z: does it move?). */
+static const bool release_when_idle[3] = { true, true, true };    // X, Y, Z
+
+#define WAKE_SETTLE_MS  10      // after ENA high: let the coil current come up before stepping
+
+/* turn on ONLY the axes in axis_mask (bit 0 = X, bit 1 = Y, bit 2 = Z) before a move.
+   axes not in the mask are left as they are (off stays off) */
+int motors_wake(uint8_t axis_mask) {
+    if (!powered) {
+        return -1;                          // power is off: needs power_up() (HOME), not a wake
+    }
+
+    const struct axis *axes[] = { &x_axis, &y_axis, &z_axis };
+    uint8_t woke = 0;
+
+    for (int i = 0; i < 3; i++) {
+        if ((axis_mask & BIT(i)) && !outputs_on[i]) {
+            gpio_pin_set_dt(&axes[i]->ena, 1);
+            outputs_on[i] = true;
+            woke |= BIT(i);
+        }
+    }
+    if (!woke) {
+        return 0;                           // already awake: no delay
+    }
+
+    k_msleep(WAKE_SETTLE_MS);
+
+    // a driver that faults when its outputs come back on = critical
+    for (int i = 0; i < 3; i++) {
+        if ((woke & BIT(i)) && gpio_pin_get_dt(&axes[i]->nfault) == 1) {
+            printk("ERROR! %s axis fault on wake\n", axes[i]->name);
+            safe_trigger();
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* turn ONE axis off (ENA low), if it's allowed to be released (not Z) */
+void motors_rest_axis(int axis_index) {
+    const struct axis *axes[] = { &x_axis, &y_axis, &z_axis };
+
+    if (axis_index < 0 || axis_index >= 3) {
+        return;
+    }
+    if (release_when_idle[axis_index] && outputs_on[axis_index]) {
+        gpio_pin_set_dt(&axes[axis_index]->ena, 0);
+        outputs_on[axis_index] = false;
+        printk("%s axis released (idle)\n", axes[axis_index]->name);
+    }
+}
+
+/* turn off every axis that's allowed to be released */
+void motors_rest(void) {
+    for (int i = 0; i < 3; i++) {
+        motors_rest_axis(i);
+    }
+}
 
 //MOVE THE AXIS 
 
@@ -345,3 +509,79 @@ int axis_move (const struct axis *axis, int steps, int dir, uint32_t interval_us
 
     return steps;
 };
+
+
+/* ======================= DIAGNOSTIC VERSION ======================= */
+/* blink code: N blinks on the status LED = about to do step N.
+   if the board reboots, count the blinks you saw last. */
+static const struct gpio_dt_spec diag_led = GPIO_DT_SPEC_GET(USER_NODE, fwe_status_led_gpios);
+
+static void diag_step(int n, const char *what)
+{
+    printk("[diag] step %d: %s\n", n, what);
+    for (int i = 0; i < n; i++) {
+        gpio_pin_set_dt(&diag_led, 1);
+        k_msleep(150);
+        gpio_pin_set_dt(&diag_led, 0);
+        k_msleep(150);
+    }
+    k_msleep(1500);   /* gap so you can tell codes apart */
+}
+
+static void diag_dump_faults(const struct axis *axis)
+{
+    uint8_t f = 0, d1 = 0, d2 = 0;
+    drv_read_reg(axis, 0x00, &f);   /* FAULT */
+    drv_read_reg(axis, 0x01, &d1);  /* DIAG1: per-FET overcurrent */
+    drv_read_reg(axis, 0x02, &d2);  /* DIAG2: UVLO / OTW / OTSD / stall / OL */
+    printk("[diag]   %s FAULT=0x%02X DIAG1=0x%02X DIAG2=0x%02X nFAULT pin=%s\n",
+           axis->name, f, d1, d2,
+           gpio_pin_get_dt(&axis->nfault) ? "FAULT" : "ok");
+}
+
+int axis_enable_debug(const struct axis *axis)
+{
+    uint8_t value;
+
+    diag_step(1, "nSLEEP high (wake driver)");
+    gpio_pin_set_dt(&axis->sleep, 1);
+    k_msleep(2);
+    diag_dump_faults(axis);
+
+    diag_step(2, "SPI config (microstep, TRQ_DAC, ISTSL, VREF)");
+    if (drv_configure(axis) != 0) {
+        printk("[diag] drv_configure failed\n");
+        return -1;
+    }
+    diag_dump_faults(axis);
+
+    diag_step(3, "ENA pin high");
+    gpio_pin_set_dt(&axis->ena, 1);
+    k_msleep(100);
+    diag_dump_faults(axis);
+
+    diag_step(4, "EN_OUT on (H-bridge drives coil current)");
+    drv_write_reg(axis, DRV_REG_CTRL1, CTRL1_DEFAULT | EN_OUT_BIT);
+    k_msleep(500);
+    diag_dump_faults(axis);
+
+    diag_step(5, "register readback");
+    drv_read_reg(axis, DRV_REG_CTRL1, &value);
+    printk("[diag]   CTRL1=0x%02X (want 0x%02X)\n", value, CTRL1_DEFAULT | EN_OUT_BIT);
+    drv_read_reg(axis, DRV_REG_CTRL2, &value);
+    printk("[diag]   CTRL2=0x%02X (want 0x%02X)\n", value, STEP_MODE_REG);
+    drv_read_reg(axis, DRV_REG_CTRL11, &value);
+    printk("[diag]   CTRL11=0x%02X (want 0x%02X)\n", value, TRQ_DAC_VALUE);
+    drv_read_reg(axis, DRV_REG_CTRL13, &value);
+    printk("[diag]   CTRL13=0x%02X (want 0x%02X)\n", value, CTRL13_VREF_INT);
+
+    printk("[diag] %s axis survived enable. holding 10s...\n", axis->name);
+    for (int i = 0; i < 10; i++) {
+        k_msleep(1000);
+        diag_dump_faults(axis);
+    }
+    printk("[diag] done, no reset\n");
+    return 0;
+}
+
+
