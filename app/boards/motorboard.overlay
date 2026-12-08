@@ -1,0 +1,40 @@
+
+/* ---------- pan/tilt (rotmotors) ---------- */
+&spi3 {
+    status = "okay";
+    pinctrl-0 = <&spi3_sck_pc10 &spi3_miso_pc11 &spi3_mosi_pc12>;
+    pinctrl-names = "default";
+    cs-gpios = <&gpioc 1 GPIO_ACTIVE_LOW>, <&gpiod 2 GPIO_ACTIVE_LOW>;
+
+    driver_r1: drv8462@0 {
+        compatible = "vnd,spi-device";
+        reg = <0>;
+        spi-max-frequency = <5312500>;
+    };
+
+    driver_r2: drv8462@1 {
+        compatible = "vnd,spi-device";
+        reg = <1>;
+        spi-max-frequency = <5312500>;
+    };
+};
+
+/ {
+    zephyr,user {
+        r1-step-gpios   = <&gpioa 0 GPIO_ACTIVE_HIGH>;
+        r1-dir-gpios    = <&gpioa 1 GPIO_ACTIVE_HIGH>;
+        r1-ena-gpios    = <&gpioc 3 GPIO_ACTIVE_HIGH>;
+        r1-sleep-gpios  = <&gpioc 2 GPIO_ACTIVE_HIGH>;
+        r1-nfault-gpios = <&gpioc 0 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+        r1-limit-gpios  = <&gpioc 13 (GPIO_ACTIVE_HIGH | GPIO_PULL_UP)>;
+
+        r2-step-gpios   = <&gpioa 11 GPIO_ACTIVE_HIGH>;
+        r2-dir-gpios    = <&gpiob 7 GPIO_ACTIVE_HIGH>;
+        r2-ena-gpios    = <&gpiob 5 GPIO_ACTIVE_HIGH>;
+        r2-sleep-gpios  = <&gpiob 4 GPIO_ACTIVE_HIGH>;
+        r2-nfault-gpios = <&gpiob 3 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+        r2-limit-gpios  = <&gpioc 13 (GPIO_ACTIVE_HIGH | GPIO_PULL_UP)>;
+
+        armed-motor-gpios = <&gpioa 10 GPIO_ACTIVE_HIGH>;
+    };
+};

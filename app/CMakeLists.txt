@@ -27,6 +27,9 @@ target_sources(app PRIVATE
 #   src/main_main.c   Deven's standalone main board CAN <-> app test
 #   src/main_deven.c  Deven's MOTOR board test (Feather -> CAN): needs -b motorboard,
 #                     with src/feather_to_motor.c + src/motor_pcb_can.c
+    src/rotmotors/rot_motors.c
+    src/rotmotors/rot_fsm.c
+    src/rotmotors/rot_armed.c
 
 target_link_directories(app PRIVATE src/xyzmotors)
 #[[
