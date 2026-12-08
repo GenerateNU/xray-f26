@@ -280,6 +280,10 @@ int main(void)
             assume_at_face_start(face_get(face));                 // scan from right here (no travel)
 #endif
 
+            /* point the RadEye at this face (Motor Board pan/tilt over CAN) before the X/Y/Z scan */
+            if (pan_tilt_for_face(face) != 0) {
+                printk("pan/tilt did not reach face %d\n", face);
+            }
             int r = motion_planner_scan(face_get(face));          // STOP still works inside!
 
             if (r == 0) {

@@ -9,4 +9,8 @@ int main_pcb_can_init();
 
 extern bool RESCAN;
 
+/* --- pan / tilt on the Motor Board --- */
+#include <stdint.h>
+int move_pan_tilt(int16_t pan_deg, int16_t tilt_deg);
+int pan_tilt_for_face(int face);
 #endif

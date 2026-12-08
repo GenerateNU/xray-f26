@@ -11,6 +11,9 @@
 
 CAN_MSGQ_DEFINE(rx_msgq_main, 10);
 
+K_SEM_DEFINE(pan_done_sem, 0, 1);    // given when the Motor Board replies PAN_DONE
+K_SEM_DEFINE(tilt_done_sem, 0, 1);   // given when the Motor Board replies TILT_DONE
+
 K_MSGQ_DEFINE(rescan_q, 1, 20, 1);
 K_MSGQ_DEFINE(rad_q, sizeof(uint8_t), 20, 1);
 
@@ -26,6 +29,12 @@ void can_rx_main(void *p1, void *p2, void *p3) {
         printk("got data!");
 
         switch (frame.id) {
+            case PAN_DONE_ID:
+                k_sem_give(&pan_done_sem);
+                break;
+            case TILT_DONE_ID:
+                k_sem_give(&tilt_done_sem);
+                break;
             case RAD_ID:
                 if (RESCAN) {
                     k_msgq_put(&rescan_q, &frame.data[0], K_FOREVER);
@@ -92,3 +101,62 @@ int main(void) {
     }
 }
 */
+
+/* ================= pan / tilt on the Motor Board (added) ================= */
+
+#ifndef PAN_ID
+#define PAN_ID  0x203
+#endif
+#ifndef TILT_ID
+#define TILT_ID 0x204
+#endif
+
+/* 2 bytes: a signed angle in degrees (pan goes to 270, tilt goes negative) */
+int send_can_angle(int id, int16_t deg)
+{
+    struct can_frame frame = {
+        .id = id,
+        .flags = 0,
+        .dlc = 2,
+        .data = { (uint8_t)(deg & 0xFF), (uint8_t)((deg >> 8) & 0xFF) },
+    };
+
+    return can_send(can_dev, &frame, K_MSEC(100), NULL, NULL);
+}
+
+/* move tilt, then pan, and wait until both are done. 0 = ok, negative = no reply */
+int move_pan_tilt(int16_t pan_deg, int16_t tilt_deg)
+{
+    k_sem_reset(&tilt_done_sem);
+    send_can_angle(TILT_ID, tilt_deg);
+    if (k_sem_take(&tilt_done_sem, K_SECONDS(30)) != 0) {
+        printk("no TILT_DONE from the Motor Board\n");
+        return -1;
+    }
+
+    k_sem_reset(&pan_done_sem);
+    send_can_angle(PAN_ID, pan_deg);
+    if (k_sem_take(&pan_done_sem, K_SECONDS(30)) != 0) {
+        printk("no PAN_DONE from the Motor Board\n");
+        return -2;
+    }
+    return 0;
+}
+
+/* pan / tilt angles for each face: same numbers as raster.c: 1 TOP, 2 FRONT, 3 RIGHT, 4 BACK, 5 LEFT */
+static const struct { int16_t pan, tilt; } face_angles[] = {
+    {   0,  90 },
+    {   0, -90 },
+    {  90, -90 },
+    { 180, -90 },
+    { 270, -90 },
+};
+
+/* point the RadEye at a face. 0 = ok, negative = bad face / no reply */
+int pan_tilt_for_face(int face)
+{
+    if (face < 1 || face > (int)(sizeof(face_angles) / sizeof(face_angles[0]))) {
+        return -3;
+    }
+    return move_pan_tilt(face_angles[face - 1].pan, face_angles[face - 1].tilt);
+}
