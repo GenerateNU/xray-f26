@@ -52,7 +52,7 @@
 // VREF / current
 #define DRV_REG_CTRL11   0x0E   // TRQ_DAC: the current dial (0-255)
 #define DRV_REG_CTRL13   0x10   // VREF_INT_EN lives in bit 1
-#define TRQ_DAC_VALUE    0x50   // boot current ~0.78 A (start of the ramp in main.c)
+#define TRQ_DAC_VALUE    0x40   // boot current ~0.78 A (start of the ramp in main.c)
 //#define TRQ_DAC_VALUE    0x35   // normal current ~2.11 A
 //#define TRQ_DAC_VALUE    0x09   // SOFT START boot current: ~0.39 A (DDV: 10 A * (code+1)/256)
 //#define TRQ_DAC_VALUE    0x97
