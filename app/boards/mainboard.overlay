@@ -34,7 +34,33 @@ WHAT NEEDS TO BE IMPL FOR THE ACC PCB:
         //arm status
         motor-arm-status-gpios = <&gpioc 4 GPIO_ACTIVE_HIGH>;
 
+    };
+};
 
+// timer pin for the DDA impl
+&timers6{
+    status = "okay";
+    // count from 170 mhz to 1 mhz (1 tick is like 1 us)
+    st,prescaler = <169>;
+
+    // turns the counter on inside of the timer
+    counter{
+        status = "okay";
+    };
+};
+
+//usb to app
+&clk_hsi48 {
+    status = "okay";
+};
+
+zephyr_udc0: &usb {
+    pinctrl-0 = <&usb_dm_pa11 &usb_dp_pa12>;
+    pinctrl-names = "default";
+    status = "okay";
+
+    cdc_acm_uart0: cdc_acm_uart0 {
+        compatible = "zephyr,cdc-acm-uart";
     };
 };
 

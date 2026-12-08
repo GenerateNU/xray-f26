@@ -1,6 +1,14 @@
 // #include <stdio.h>
 #include <zephyr/kernel.h>
-#include "motors.h"
+
+#include "xyzmotors/motors.h"
+#include "xyzmotors/motion_planner.h"
+//#include "xyzmotors/stepgen.h"
+#include "xyzmotors/jog_serial.h"
+#include "xyzmotors/diag.h"
+
+#include <stdio.h>
+
 // zephyr/device.h is included eventually through kernel.h
 #include <zephyr/drivers/gpio.h>
 
@@ -110,9 +118,17 @@ int main(void)
     }
     k_msleep(1000);
     
+    /* 
     
+    if (stepgen_init() != 0) {
+        return 0;
+    }
 
-    if (axis_setup(&x_axis) != 0) {
+    */
+
+/*
+
+ if (axis_setup(&x_axis) != 0) {
         return 0;
     }
     if (axis_setup(&y_axis) != 0) {
@@ -128,169 +144,159 @@ int main(void)
         return 0;
     }
 
-
-    //axis_move(&z_axis, 1600, 1, 500);
-    //axis_move(&z_axis, 1600, 0, 500);
-
     gpio_pin_configure_dt(&fw_status_pin, GPIO_OUTPUT_INACTIVE);
 
-     while (true) {
+    while (true) {
         if (gpio_pin_get_dt(&z_axis.nfault) == 1) {   // driver says FAULT
             gpio_pin_toggle_dt(&fw_status_pin);
             k_msleep(100);                            // fast blink = fault
             continue;                                 // skip moving, check again
         }
 
-        axis_move(&z_axis, 1600, 1, 500);
-        gpio_pin_set_dt(&fw_status_pin, 1);
+        axis_move(&z_axis, 1600, 1, 500);  //move 2 rev direciton 1 in 500us steps
+        gpio_pin_set_dt(&fw_status_pin, 1); // blink 
         k_msleep(250);
         axis_move(&z_axis, 1600, 0, 500);
-        gpio_pin_set_dt(&fw_status_pin, 0);
+        gpio_pin_set_dt(&fw_status_pin, 0); 
         k_msleep(250);
-#include <zephyr/device.h>
-#include <zephyr/drivers/uart.h>
-#include <zephyr/sys/printk.h>
-#include <zephyr/sys/ring_buffer.h>
 
-#define RADIATIONINDEX 1
-#define CEHCKSUMINDEX 2
+}
+}
 
-#define STX 0x02
-#define ETX 0x03
-/// ask about this and overlays
-static const struct device *uart_feather = DEVICE_DT_GET(DT_NODELABEL(usart1));
 
-//single buffer for now
-RING_BUF_DECLARE(bufA, 128);
-// buffer with only radiation data
-RING_BUF_DECLARE(bufRad, 20);
-K_SEM_DEFINE(semFeather, 0, 1);
-
-volatile uint8_t threshold = 1; // need to figure out how the app can change this value.
-
-void feather_rx_uart_cb(const struct device *dev, void *user_data) {
-    uint8_t buf[20];
-    int num_bytes;
     
-    uart_irq_update(dev);
-
-    // keep putting into buffer, give semaphore
-    while (uart_irq_rx_ready(dev)) {
-        num_bytes = uart_fifo_read(dev, buf, sizeof(buf));
-        if (num_bytes > 0) {
-            ring_buf_put(&bufA, buf, num_bytes);
-            k_sem_give(&semFeather);
-        }
-    }
-}
-
-int parse_packet(uint8_t frame[]) {
-    // the frame is structured as STX radiation checksum ETX
-    // checksum is raditation value plus STX (2)
-    uint8_t checksumVal = frame[CEHCKSUMINDEX]; 
-    uint8_t checksum = (STX + frame[RADIATIONINDEX]);
-    uint8_t radiation = frame[RADIATIONINDEX];
-
-    if (checksumVal != checksum) {
-        return -1;
-    }
-
-    if (radiation >= threshold ) {
-        // activate interupt.
-        // irq_enable(IRQ_Radiation);
-    }
-
-    printk("%d\n", radiation);
-
-    // single buffer for now
-    ring_buf_put(&bufRad, &radiation, sizeof(radiation));
-
-    /* double buffer
-    if (ring_buf_space_get(&bufA) == 0) {
-         printk("Buffer B");
-        ring_buf_put(&bufB, radiation, 1);
-    } else {
-        printk("Buffer A");
-        ring_buf_put(&bufA, radiation, 1);
-    }
-    */
-    return 0;
-}
-
-void buf_reader(void *p1, void *p2, void *p3) {
-    uint8_t buf[32];
-    uint8_t packet[4];
-    int packetLen = 0;
-
-    while (1) {
-        k_sem_take(&semFeather, K_FOREVER);
-
-        int num_bytes;
-        while ((num_bytes = ring_buf_get(&bufA, buf, sizeof(buf))) > 0) {
-            for (int i = 0; i < num_bytes; i++) {
-                uint8_t b = buf[i];
-
-                if (packetLen == 0) {          // waiting for start
-                    if (b == STX) {
-                        packet[packetLen++] = b;
-                    }
-                    continue;
-                }
-
-                packet[packetLen++] = b;       // STX, rad, checksum, ETX
-                if (packetLen == 4) {
-                    if (b == ETX) {
-                        parse_packet(packet);  // checksum checked inside
-                    }
-                    packetLen = 0;             // reset for next STX
-                }
-            }
-        }
-    }
-}
-
-K_THREAD_DEFINE(reader, 1024, buf_reader, NULL, NULL, NULL, 5, 0, 0);
-
-int feather_serial_isr_init(void) {
-    // setup
-    if (!device_is_ready(uart_feather)) {
-        return -1;
-    }
-
-    uart_irq_callback_user_data_set(uart_feather, feather_rx_uart_cb, NULL);
-    uart_irq_rx_enable(uart_feather);
-
-    return 0;
-
-}
-
-int main(void)
-{
-    printk("starting\n");
-    feather_serial_isr_init();
+    jog_serial_init();
 
     while (true) {
-        /* switch (state) {
-            case STATE_IDLE:
-                wait for command from the app to start scanning.
-            case STATE_TESTING:
-                test trying to read data
-                the data will be stored in a buffer.
-            case STATE_MONITORING:
-                move motors and scan for radiation, continue to read data
-                move motors left to right and then right to left row by row.
-                when done with one face, rotate to another face.
-            case STATE_RESCAN:
-                reconfirm radiation level reading,
-                move motors to scan the area agai.
-                after confirmation, switch back to STATE_MONITORING
-            case STATE_CLEANUP:
-                clean up after done with scanning, 
-                move motors to home whith limit siwtches.
-                send report to the app
-                switch to STATE_IDLE
-           }
-        */
-       k_msleep(100);
+        jog_serial_poll();      // handle a command from the app, if one arrived
+        k_msleep(10);
     }
+
+*/
+
+    diag_print_reset_cause();    // DIAG: why did we last reboot?
+
+    // k_msleep(100000);   // DELAYED TORQUE: old 100 s wait, replaced by the timer below
+    //axis_setup(&x_axis);
+    axis_setup(&y_axis);
+    axis_setup(&x_axis);
+    axis_setup(&z_axis);
+    k_msleep(100);   // DELAYED TORQUE: old 100 s wait, replaced by the timer below
+
+    motor_power();   // power up the motors (MOTION_EN + ARM)
+
+    /* 
+    k_msleep(100000);
+
+    if (axis_setup(&z_axis) != 0) {
+        printk("STOPPING: motor power failed (e-stop / arm), see ERROR above\n");
+        return 0;
+    }
+    
+    */
+    
+    //k_msleep(10000);
+    //axis_enable(&y_axis);   // wake up the driver, configure it, and turn on the coils
+    //printk("y axis enabled, waiting for app to connect...\n");
+    k_msleep(100);
+
+
+//     /* ===== CURRENT RAMP =====
+//        go through the list below, one value every RAMP_STEP_MS.
+//        current = 10 A * (code + 1) / 256   (DRV8462 DDV, internal 3.3 V ref)
+//        add, remove or reorder values in the list to change the ramp. */
+//     #define RAMP_STEP_MS  100
+//     static const uint8_t ramp_currents[] = {
+//         0x30,   // 1.914 A
+//         0x40,
+//         0x48,   // 2.500 A
+//         0x50,   // 3.164 A 
+//         0x60,   // 3.846 A
+//     };
+//     printk("[ramp] start: %d steps, %d ms each (PSU set to 24 V / 1 A limit)\n",
+//            (int)ARRAY_SIZE(ramp_currents), RAMP_STEP_MS);
+// 
+//     for (size_t i = 0; i < ARRAY_SIZE(ramp_currents); i++) {
+//         uint8_t code = ramp_currents[i];
+//         int ma = (10000 * (code + 1)) / 256;     // driver full-scale coil current, not PSU current
+// 
+//         printk("[ramp] step %d/%d: TRQ_DAC 0x%02X -> %d.%03d A coil full-scale\n",
+//                (int)i + 1, (int)ARRAY_SIZE(ramp_currents), code, ma / 1000, ma % 1000);
+// 
+//         if (axis_set_torque(&x_axis, code) != 0) {
+//             printk("[ramp] FAILED at 0x%02X, motors off\n", code);
+//             return 0;          // readback failed, safe_trigger() already shut the motors off
+//         }
+//         k_msleep(RAMP_STEP_MS);
+//     }
+// 
+//     int last_ma = (10000 * (ramp_currents[ARRAY_SIZE(ramp_currents) - 1] + 1)) / 256;
+//     printk("[ramp] done, holding at %d.%03d A coil full-scale\n", last_ma / 1000, last_ma % 1000);
+//     /* ===== END CURRENT RAMP ===== */
+
+    /* ===== X MOVE (timed) =====
+       spin X at the boot current (TRQ_DAC_VALUE in motors.c) for SPIN_TIME_MS,
+       direction 1, then stop.
+       800 steps = 1 rev at 1/4 microstep, 1500 us/step -> 1.2 s per rev.
+       it finishes the rev it's on, so it can run up to ~1.2 s past SPIN_TIME_MS. */
+
+/* 
+    #define SPIN_TIME_MS          30000   // how long to spin
+    #define MOVE_STEPS_PER_CHUNK  800
+    #define MOVE_INTERVAL_US      1500
+    printk("[move] X: spinning %d s, dir 1, %d us/step\n",
+           SPIN_TIME_MS / 1000, MOVE_INTERVAL_US);
+
+    int64_t spin_end = k_uptime_get() + SPIN_TIME_MS;
+    uint32_t revs = 0;
+    while (k_uptime_get() < spin_end) {
+        axis_move(&x_axis, MOVE_STEPS_PER_CHUNK, 1, MOVE_INTERVAL_US);
+        revs++;
+        if (revs % 10 == 0) {
+            printk("[move] X: %u rev\n", revs);   // heartbeat every 10 rev
+        }
+        k_yield();          // let other threads run between revs, no pause
+    }
+    printk("[move] X: stopped after %u rev\n", revs);
+*/
+    // (ramp off) no need to drop the current back down, it never went up
+    // axis_set_torque(&x_axis, 0x13);   // 0.781 A
+    /* ===== END X MOVE ===== */
+    //k_msleep(500);
+    //k_msleep(500);
+    //axis_enable(&x_axis);
+    //k_msleep(500);
+    //axis_enable(&z_axis);
+    //k_msleep(500);
+
+    jog_serial_init();
+
+    /* ===== SOFT START =====
+       everything is configured and the x coils are on at the low current
+       (TRQ_DAC_VALUE). open the app now. after TORQUE_DELAY_MS the loop below
+       raises the current to TRQ_DAC_FULL once. 
+    #define TORQUE_DELAY_MS 60000            // 60 s, change this to whatever
+    int64_t torque_full_at = k_uptime_get() + TORQUE_DELAY_MS;
+    bool torque_full = false;
+    printk("configured. full current in %d s\n", TORQUE_DELAY_MS / 1000);
+
+    while (true) {
+        if (!torque_full && k_uptime_get() >= torque_full_at) {
+            axis_torque_full(&x_axis);
+            torque_full = true;
+        }
+
+        jog_serial_poll();      // handle a command from the app, if one arrived
+        k_msleep(10);
+    }
+    */
+
+    while (true) {
+
+        jog_serial_poll();      // handle a command from the app, if one arrived
+        motors_idle_tick();     // X/Y idle for 1 s? turn them off (Z holds at reduced current)
+        k_msleep(10);
+    }
+
+
 }
