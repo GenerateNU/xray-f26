@@ -32,9 +32,13 @@ bool rescan() {
     }
 
     if (over_threshold > 2) {
+        uint8_t rescan_result = {STX, 'B', 'B', ETX}; // B for bad
+        add_pc_tx_msg(rescan_result, 4);
         return true;
     }
     else {
+        uint8_t rescan_result = {STX, 'G', 'G', ETX}; // G for good
+        add_pc_tx_msg(rescan_result, 4);
         return false;
     }
     // move motors or just stay in place?

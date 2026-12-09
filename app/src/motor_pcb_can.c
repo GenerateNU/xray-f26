@@ -19,7 +19,12 @@ void can_rx_motor(void *p1, void *p2, void *p3) {
 	while (1) {
 		k_msgq_get(&rx_msgq_motor, &frame, K_FOREVER);
 
-        printk("hi");
+        switch (frame.id) {
+            case PAN_ID:
+            //move to pan
+            
+                break;
+            }
     }
 }
 
