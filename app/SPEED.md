@@ -52,7 +52,8 @@ the 1/4 columns.
 | interval_us (1/4 step) | used for | speed | file |
 |---:|---|---|---|
 | 266 | Z travel moves | 12.5 mm/s Z | `motion_planner.c` (`travel_us`) |
-| 500 | jogging (all axes) | 157.1 mm/s X/Y, 6.65 mm/s Z | `motion_planner.h` (`JOG_INTERVAL_US`) |
+| 1000 | jogging X | 78.5 mm/s X | `motion_planner.h` (`JOG_INTERVAL_X_US`) |
+| 500 | jogging Y, Z | 157.1 mm/s Y, 6.65 mm/s Z | `motion_planner.h` (`JOG_INTERVAL_Y_US`, `JOG_INTERVAL_Z_US`) |
 | 500 | raster row step, face 1 (Y) | 157.1 mm/s Y | `raster.c` (`face_table`) |
 | 830 / 1660 | Z homing approach / slow | 4.01 / 2.00 mm/s Z | `homing.c` |
 | 1000 | raster row step, faces 2-5 (Z) | 3.32 mm/s Z | `raster.c` (`face_table`) |
@@ -61,3 +62,22 @@ the 1/4 columns.
 | 19600 / 39200 | X/Y homing approach / slow | 4.0 / 2.0 mm/s X/Y | `homing.c` |
 
 Speeds above are the 1/4-step column (the real speed in both modes, since `STEP_US()` compensates).
+
+## Acceleration ramp
+
+> **Currently commented out** in `stepgen.c` (every move runs at its set speed from the first step). Un-comment the 3 `RAMP` blocks there to turn it back on.
+
+A stepper can't jump from standstill straight to a fast speed; it stalls or buzzes. So any move
+faster than its axis's **start speed** ramps up from the start speed, cruises, and ramps back down
+(`ramp_cfg` in `stepgen.c`, math in `ramp.h`, host test in `testing/ramp_test.c`).
+Moves at the start speed or slower (homing, X/Y sweeps at 3142 us, X/Y travel) run flat, as before.
+Limit-switch / e-stop / STOP / PAUSE still stop instantly (no ramp down).
+
+| axis | start interval (1/4 step) | start speed | accel | time to reach jog speed |
+|---|---:|---:|---:|---:|
+| X / Y | 2000 us | 39 mm/s | 5000 steps/s² (~390 mm/s²) | ~0.3 s to 157 mm/s |
+| Z | 2000 us | 1.7 mm/s | 10000 steps/s² (~33 mm/s²) | ~0.35 s to 12.5 mm/s |
+
+Tuning on the gantry: stalls while speeding up → lower `accel`; stalls on the very first steps →
+raise `start_us`. If it runs clean, raise `accel` first, then try shorter intervals for jog/travel.
+Run current is per axis now (`X_/Y_/Z_TRQ_DAC` in `motors.c`); more current = more torque at speed.

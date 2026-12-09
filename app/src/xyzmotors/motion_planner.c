@@ -41,8 +41,63 @@ static uint8_t move_axes(const struct move *move) {
     return mask;
 }
 
-/* EVERY move goes through here: only the axes it uses get turned on, then step */
+/* ======================= SAFETY CHECK BEFORE EVERY MOVE ======================= */
+
+/* the power_id from the last good home_all(). 0 = not homed. soft limits only count while
+   this still matches motors_power_id(): a power cycle (STOP, error, idle power-down) means
+   the carriages may have been pushed, so the zero can't be trusted anymore */
+static uint32_t homed_power_id = 0;
+static uint8_t  homed_mask     = 0;     // which axes were homed (BIT(0)=X ...). PRE-ASSEMBLE: X+Y only
+
+void motion_planner_mark_homed(uint8_t axis_mask) {
+    homed_power_id = motors_power_id();
+    homed_mask     = axis_mask;
+}
+void motion_planner_clear_homed(void) { homed_power_id = 0; homed_mask = 0; }
+
+bool motion_planner_soft_limits_active(void) {
+    return homed_power_id != 0 && homed_power_id == motors_power_id() && motors_powered();
+}
+
+static const char axis_letter[AXIS_COUNT] = { 'X', 'Y', 'Z' };
+
+/* 0 = this move is allowed. (moves toward a pressed limit switch are NOT refused anymore:
+            the switch ISR only stops a move when a switch BECOMES pressed)
+   -EDOM:   the board is homed and the move would end outside the axis travel */
+static int check_move(const struct move *move) {
+    bool soft = motion_planner_soft_limits_active();
+
+    for (int a = 0; a < AXIS_COUNT; a++) {
+        if (move->steps[a] == 0) {
+            continue;
+        }
+        bool toward_switch = (move->dir[a] == limit_toward_dir(a));
+
+
+        if (soft && (homed_mask & BIT(a))) {      // only axes that were really homed (not Z in PRE-ASSEMBLE)
+            // distance from the homed zero, counted AWAY from the switch: 0 .. soft max
+            int64_t from_home = (limit_toward_dir(a) == 0) ? stepgen_get_position(a)
+                                                           : -stepgen_get_position(a);
+            from_home += toward_switch ? -(int64_t)move->steps[a] : (int64_t)move->steps[a];
+
+            int32_t max = limit_soft_max(a);
+            if (from_home < 0 || (max > 0 && from_home > max)) {
+                printk("REFUSED: %c would end at %d steps from home (allowed 0..%d)\n",
+                       axis_letter[a], (int)from_home, max);   // max 0 = no soft max (length unknown)
+                return -EDOM;
+            }
+        }
+    }
+    return 0;
+}
+
+/* EVERY move goes through here: safety check, then only the axes it uses get turned on, then step */
 static int start_move(const struct move *move) {
+    int ok = check_move(move);
+    if (ok != 0) {
+        return ok;                          // into a pressed switch / outside the soft limits
+    }
+
     uint8_t mask = move_axes(move);
 
     if (motors_wake(mask) != 0) {
@@ -110,7 +165,8 @@ int motion_planner_jog(enum axis_id axis, int dir, uint32_t steps) {
     struct move move = { 0 };
     move.steps[axis] = steps;
     move.dir[axis]   = dir;
-    move.interval_us = JOG_INTERVAL_US;
+    static const uint32_t jog_us[AXIS_COUNT] = { JOG_INTERVAL_X_US, JOG_INTERVAL_Y_US, JOG_INTERVAL_Z_US };
+    move.interval_us = jog_us[axis];
 
     // wake the drivers + hand it to stepgen. this returns right away, the timer ISR does the stepping
     return start_move(&move);
@@ -122,14 +178,18 @@ static bool must_not_move(void) {
     return stop_requested || estop_triggered() || !motors_powered() || !motors_hw_ok();
 }
 
+/* 0       = the move ran to the end
+   -EINTR  = it started but got stopped (STOP/PAUSE/CANCEL, e-stop, power, or a limit switch)
+   other   = it never started (start_move's reason: -EACCES / -EDOM / -EPERM / ...) */
 static int run_move_and_wait(const struct move *move) {
 
     if (must_not_move()) {
-        return -1;                  // already told to stop / no power → don't start
+        return -EINTR;              // already told to stop / no power → don't start
     }
 
-    if (start_move(move) != 0) {
-        return -1;                  // couldn't start (or drivers wouldn't wake)
+    int r = start_move(move);
+    if (r != 0) {
+        return r;                   // couldn't start (refused, bad interval, drivers wouldn't wake)
     }
 
     while (stepgen_busy()) {        // while the motor is still moving…
@@ -139,7 +199,7 @@ static int run_move_and_wait(const struct move *move) {
     }
 
     // stopped by the app, e-stop, drivers off, or a limit fired mid-move? (the limit ISR only calls stepgen_stop())
-    return (must_not_move() || limit_any_hit()) ? -1 : 0;
+    return (must_not_move() || limit_any_hit()) ? -EINTR : 0;
 }
 
 
@@ -147,55 +207,73 @@ static int run_move_and_wait(const struct move *move) {
 static const uint32_t travel_us[3] = { STEP_US(6284), STEP_US(6284), STEP_US(266) };   // X, Y, Z
 
 /* drive to a target position, ONE axis at a time: Z first, then X, then Y */
+/* SCAN COORDINATES (see raster.h): steps from home, + = away from the switch.
+   the step counter counts DIR 1 as +, so on an axis whose switch is at DIR 1 the signs flip */
+static int32_t away_sign(enum axis_id a) {
+    return (limit_toward_dir(a) == 0) ? 1 : -1;
+}
+
+int32_t motion_planner_get_coord(enum axis_id a) {
+    return away_sign(a) * stepgen_get_position(a);
+}
+
+void motion_planner_set_coord(enum axis_id a, int32_t coord) {
+    stepgen_set_position(a, away_sign(a) * coord);
+}
+
 static int travel_to(const int32_t target[3]) {
     const enum axis_id order[3] = { AXIS_Z, AXIS_X, AXIS_Y };
 
     for (int k = 0; k < 3; k++) {
         enum axis_id a = order[k];
 
-        int32_t delta = target[a] - stepgen_get_position(a);          // how far, and which way?
+        int32_t delta = target[a] - motion_planner_get_coord(a);      // how far, and which way? (+ = away from the switch)
         if (delta == 0) {
             continue;                                   // already there
         }
 
         struct move m = { 0 };
-        m.dir[a]       = (delta > 0) ? 1 :0; // positive → forward (1)
+        m.dir[a]       = (delta > 0) ? !limit_toward_dir(a) : limit_toward_dir(a);   // + = away from the switch
         m.steps[a]     = (delta > 0) ? delta : -delta;  // the size, always positive
         m.interval_us  = travel_us[a];
 
-        if (run_move_and_wait(&m) != 0) {
-            return -1;                                  // stopped / limit → give up
+        int r = run_move_and_wait(&m);
+        if (r != 0) {
+            return r;                                   // stopped / limit / refused → give up
         }
     }
     return 0;
 }
 
 
+/* 0 = face done. -EINTR = stopped / limit / e-stop. -EACCES / -EDOM = a move was refused
+   (into a pressed switch / outside the soft limits). -EINVAL / -ENOMEM = bad face / plan too big */
 int motion_planner_scan(const struct face *face) {
     if (face == NULL) {
-        return -1;                  // not a real face number
+        return -EINVAL;             // not a real face number
     }
 
     static struct move plan[MAX_SCAN_MOVES];
 
     int n = raster_build(face, plan, MAX_SCAN_MOVES);
     if (n < 0) {
-        return -1;                  // (not scanning yet, nothing to clear)
+        return -ENOMEM;             // (not scanning yet, nothing to clear)
     }
 
     stop_requested = false;
     scanning = true;                // FIX 1: the scan starts
 
-    if (travel_to(face->start_pos) != 0) {      // ← NEW: get to the corner first
+    int r = travel_to(face->start_pos);         // get to the corner first
+    if (r != 0) {
         scanning = false;                        // leaving early: clear it!
-        return -1;
+        return r;
     }
 
-
     for (int i = 0; i < n; i++) {
-        if (run_move_and_wait(&plan[i]) != 0) {
+        r = run_move_and_wait(&plan[i]);
+        if (r != 0) {
             scanning = false;       // leaving early: clear it!
-            return -1;
+            return r;
         }
     }
 
@@ -214,7 +292,8 @@ void motion_planner_stop(void) {
     stepgen_stop();
 }
 
-/* for homing: run ONE move and wait. returns -1 if it got stopped (e.g. a limit fired).
+/* for homing: run ONE move and wait. -EINTR if it got stopped (e.g. a limit fired: normal
+   while homing), another negative code if it couldn't start (see run_move_and_wait).
    does NOT clear an old STOP: a STOP mid-homing has to end homing, not just one move */
 int motion_planner_move_and_wait(const struct move *move) {
     return run_move_and_wait(move);
@@ -227,4 +306,18 @@ void motion_planner_clear_stop(void) {
 
 bool motion_planner_stop_requested(void) {
     return stop_requested;
+}
+
+
+/* ======================= AFTER A LIMIT HIT: NUDGE AWAY ======================= */
+/* nudge speed per axis: X/Y ~25 mm/s, Z ~3.3 mm/s */
+static const uint32_t nudge_us[AXIS_COUNT] = { STEP_US(3142), STEP_US(3142), STEP_US(1000) };
+
+int motion_planner_nudge_away(enum axis_id a, float mm) {
+    struct move m = { 0 };
+    m.steps[a]    = (uint32_t)mm_to_steps(a, mm);
+    m.dir[a]      = !limit_toward_dir(a);       // AWAY from the switch
+    m.interval_us = nudge_us[a];
+    motion_planner_clear_stop();                // an old PAUSE must not block it (a NEW STOP still does)
+    return run_move_and_wait(&m);
 }

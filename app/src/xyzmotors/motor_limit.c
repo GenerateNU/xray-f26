@@ -3,7 +3,10 @@
 #include "motors.h"
 #include "stepgen.h"
 #include "motor_limit.h"
-#include "motion_planner.h"    
+#include "motion_planner.h"
+#include "raster.h"             // mm_to_steps
+#include "serial_conn.h"        // serial_conn_reply (switch report to the app)
+#include <stdio.h>
 
 #define USER_NODE DT_PATH(zephyr_user)
 
@@ -15,17 +18,50 @@ static const struct gpio_dt_spec estop_pin = GPIO_DT_SPEC_GET(USER_NODE, estop_p
 static volatile bool limit_hit[AXIS_COUNT] = { false, false, false };
 static struct gpio_callback limit_cb[AXIS_COUNT];     // one callback "ticket" per switch
 
+static const int toward_dir[AXIS_COUNT] = { LIMIT_TOWARD_DIR_X, LIMIT_TOWARD_DIR_Y, LIMIT_TOWARD_DIR_Z };
+
+/* REAL AXIS LENGTHS (mm): switch to far end, as measured on the machine.
+   ASSUMES these are how far the CARRIAGE can travel, not the outside size of the frame.
+   if they're frame sizes, the real travel is shorter: lower them or the soft max is too far */
+#define AXIS_LENGTH_X_MM   1150.0f    // total travel (2026-12-08)
+#define AXIS_LENGTH_Y_MM   1900.0f
+#define AXIS_LENGTH_Z_MM    850.0f
+
+#define HOME_PULLOFF_MM      10.0f   // the homed zero sits this far off the switch (homing.c backoff_steps)
+#define FAR_END_MARGIN_MM    10.0f   // stop this short of the far end
+
+/* AXIS TRAVEL (mm): usable distance from the homed zero to the far end, minus the margin.
+   0 = unknown: no soft max on that axis, and homing keeps its old (very long) step limit.
+   USE_REAL_DIMENSIONS (motor_limit.h) picks TEST (all 0) or REAL */
+#define USABLE_MM(len)  ((len) - HOME_PULLOFF_MM - FAR_END_MARGIN_MM)
+
+#if USE_REAL_DIMENSIONS
+static const float AXIS_TRAVEL_MM[AXIS_COUNT] = {
+    USABLE_MM(AXIS_LENGTH_X_MM),   // X: 1130 mm
+    USABLE_MM(AXIS_LENGTH_Y_MM),   // Y: 1880 mm
+    USABLE_MM(AXIS_LENGTH_Z_MM),   // Z:  830 mm
+};
+#else
+static const float AXIS_TRAVEL_MM[AXIS_COUNT] = {
+    0.0f,   // X  (TEST: unknown)
+    0.0f,   // Y
+    0.0f,   // Z
+};
+#endif
+
 /*
-    TODO (limit ISR):
-    1. DONE: run_move_and_wait() now returns -1 on limit_any_hit(), so a limit
-       mid-scan ends the scan and main sends ERR LIMIT.
-       (homing is fine with that, it checks limit_is_hit() itself)
-    2. homing leaves each axis sitting ON its switch. face 1 row 2 sweeps back to X = 0,
-       so the X switch fires every scan (cuts the Y step-over short, row 3 lands wrong).
-       fix: after homing, move off the switch to the face's start corner (soft zero),
-       so sweeps never touch the switch.
-    3. the ~0.5 s switch filter = the axis keeps moving ~0.5 s past the trigger point
-       before this ISR runs. check that's OK for overtravel (esp. at scan speed).
+    HOW THE SWITCHES PROTECT THE AXES
+    1. limit_isr (below): fires on the edge to "pressed", stops stepping right away,
+       flags the axis. a scan / jog that hits a switch ends -> ERR LIMIT -> ERROR.
+    2. edge only: an axis already SITTING on its switch gives no new edge. so before
+       every move, motion_planner refuses to move an axis TOWARD a pressed switch
+       (limit_is_pressed, live pin). homing pulls off the switch before zeroing for
+       the same reason.
+    3. one switch per axis (home end only): the far end is protected by the soft max
+       (limit_soft_max), active only once the board is really homed.
+    CAREFUL: the switch takes ~0.5 s to report "pressed" (its filter). the axis keeps
+    moving that long: ~78 mm at jog speed (157 mm/s), ~12 mm at scan speed,
+    ~2 mm while homing. measure the real delay before trusting fast moves near a switch.
 */
 /* runs the instant a switch reports "pressed" (after its ~0.5 s filter) */
 static void limit_isr(const struct device *dev, struct gpio_callback *cb, uint32_t pins) {
@@ -55,6 +91,56 @@ void limit_clear(enum axis_id axis)  { limit_hit[axis] = false; }
 
 bool limit_any_hit(void) {
     return limit_hit[AXIS_X] || limit_hit[AXIS_Y] || limit_hit[AXIS_Z];
+}
+
+bool limit_is_pressed(enum axis_id axis) {
+    return gpio_pin_get_dt(&axes[axis]->limit) == 1;     // 1 = active = pressed (polarity set in mainboard.dts)
+}
+
+/* ======================= SWITCH REPORT (to the app) ======================= */
+static const char axis_name[AXIS_COUNT] = { 'X', 'Y', 'Z' };
+static int last_raw[AXIS_COUNT] = { -1, -1, -1 };      // -1 = not reported yet
+
+static void report_one(int a, int raw) {
+    char line[40];
+    bool pressed = gpio_pin_get_dt(&axes[a]->limit) == 1;
+    snprintf(line, sizeof(line), "SWITCH %c %s %s\n",
+             axis_name[a], raw ? "HIGH" : "LOW", pressed ? "PRESSED" : "FREE");
+    serial_conn_reply(line);
+    printk("%s", line);                                // debug UART too
+}
+
+void limit_report_changes(void) {
+    for (int a = 0; a < AXIS_COUNT; a++) {
+        int raw = gpio_pin_get_raw(axes[a]->limit.port, axes[a]->limit.pin);  // physical level, ignores ACTIVE_HIGH/LOW
+        if (raw < 0 || raw == last_raw[a]) {
+            continue;
+        }
+        last_raw[a] = raw;
+        report_one(a, raw);
+    }
+}
+
+void limit_report_all(void) {
+    for (int a = 0; a < AXIS_COUNT; a++) {
+        int raw = gpio_pin_get_raw(axes[a]->limit.port, axes[a]->limit.pin);
+        if (raw < 0) {
+            continue;
+        }
+        last_raw[a] = raw;
+        report_one(a, raw);
+    }
+}
+
+int limit_toward_dir(enum axis_id axis) {
+    return toward_dir[axis];
+}
+
+int32_t limit_soft_max(enum axis_id axis) {
+    if (AXIS_TRAVEL_MM[axis] <= 0.0f) {
+        return 0;                                        // unknown length: no soft max
+    }
+    return mm_to_steps(axis, AXIS_TRAVEL_MM[axis]);
 }
 
 /* ======================= E-STOP ======================= */
