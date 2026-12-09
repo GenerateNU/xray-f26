@@ -52,7 +52,8 @@ the 1/4 columns.
 | interval_us (1/4 step) | used for | speed | file |
 |---:|---|---|---|
 | 266 | Z travel moves | 12.5 mm/s Z | `motion_planner.c` (`travel_us`) |
-| 500 | jogging (all axes) | 157.1 mm/s X/Y, 6.65 mm/s Z | `motion_planner.h` (`JOG_INTERVAL_US`) |
+| 1000 | jogging X | 78.5 mm/s X | `motion_planner.h` (`JOG_INTERVAL_X_US`) |
+| 500 | jogging Y, Z | 157.1 mm/s Y, 6.65 mm/s Z | `motion_planner.h` (`JOG_INTERVAL_Y_US`, `JOG_INTERVAL_Z_US`) |
 | 500 | raster row step, face 1 (Y) | 157.1 mm/s Y | `raster.c` (`face_table`) |
 | 830 / 1660 | Z homing approach / slow | 4.01 / 2.00 mm/s Z | `homing.c` |
 | 1000 | raster row step, faces 2-5 (Z) | 3.32 mm/s Z | `raster.c` (`face_table`) |

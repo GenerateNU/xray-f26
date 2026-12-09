@@ -5,6 +5,8 @@
 #include "motor_limit.h"
 #include "motion_planner.h"
 #include "raster.h"             // mm_to_steps
+#include "serial_conn.h"        // serial_conn_reply (switch report to the app)
+#include <stdio.h>
 
 #define USER_NODE DT_PATH(zephyr_user)
 
@@ -21,9 +23,9 @@ static const int toward_dir[AXIS_COUNT] = { LIMIT_TOWARD_DIR_X, LIMIT_TOWARD_DIR
 /* REAL AXIS LENGTHS (mm): switch to far end, as measured on the machine.
    ASSUMES these are how far the CARRIAGE can travel, not the outside size of the frame.
    if they're frame sizes, the real travel is shorter: lower them or the soft max is too far */
-#define AXIS_LENGTH_X_MM   1200.0f
-#define AXIS_LENGTH_Y_MM   2000.0f
-#define AXIS_LENGTH_Z_MM    914.0f
+#define AXIS_LENGTH_X_MM   1150.0f    // total travel (2026-12-08)
+#define AXIS_LENGTH_Y_MM   1900.0f
+#define AXIS_LENGTH_Z_MM    850.0f
 
 #define HOME_PULLOFF_MM      10.0f   // the homed zero sits this far off the switch (homing.c backoff_steps)
 #define FAR_END_MARGIN_MM    10.0f   // stop this short of the far end
@@ -35,9 +37,9 @@ static const int toward_dir[AXIS_COUNT] = { LIMIT_TOWARD_DIR_X, LIMIT_TOWARD_DIR
 
 #if USE_REAL_DIMENSIONS
 static const float AXIS_TRAVEL_MM[AXIS_COUNT] = {
-    USABLE_MM(AXIS_LENGTH_X_MM),   // X: 1180 mm
-    USABLE_MM(AXIS_LENGTH_Y_MM),   // Y: 1980 mm
-    USABLE_MM(AXIS_LENGTH_Z_MM),   // Z:  894 mm
+    USABLE_MM(AXIS_LENGTH_X_MM),   // X: 1130 mm
+    USABLE_MM(AXIS_LENGTH_Y_MM),   // Y: 1880 mm
+    USABLE_MM(AXIS_LENGTH_Z_MM),   // Z:  830 mm
 };
 #else
 static const float AXIS_TRAVEL_MM[AXIS_COUNT] = {
@@ -93,6 +95,41 @@ bool limit_any_hit(void) {
 
 bool limit_is_pressed(enum axis_id axis) {
     return gpio_pin_get_dt(&axes[axis]->limit) == 1;     // 1 = active = pressed (polarity set in mainboard.dts)
+}
+
+/* ======================= SWITCH REPORT (to the app) ======================= */
+static const char axis_name[AXIS_COUNT] = { 'X', 'Y', 'Z' };
+static int last_raw[AXIS_COUNT] = { -1, -1, -1 };      // -1 = not reported yet
+
+static void report_one(int a, int raw) {
+    char line[40];
+    bool pressed = gpio_pin_get_dt(&axes[a]->limit) == 1;
+    snprintf(line, sizeof(line), "SWITCH %c %s %s\n",
+             axis_name[a], raw ? "HIGH" : "LOW", pressed ? "PRESSED" : "FREE");
+    serial_conn_reply(line);
+    printk("%s", line);                                // debug UART too
+}
+
+void limit_report_changes(void) {
+    for (int a = 0; a < AXIS_COUNT; a++) {
+        int raw = gpio_pin_get_raw(axes[a]->limit.port, axes[a]->limit.pin);  // physical level, ignores ACTIVE_HIGH/LOW
+        if (raw < 0 || raw == last_raw[a]) {
+            continue;
+        }
+        last_raw[a] = raw;
+        report_one(a, raw);
+    }
+}
+
+void limit_report_all(void) {
+    for (int a = 0; a < AXIS_COUNT; a++) {
+        int raw = gpio_pin_get_raw(axes[a]->limit.port, axes[a]->limit.pin);
+        if (raw < 0) {
+            continue;
+        }
+        last_raw[a] = raw;
+        report_one(a, raw);
+    }
 }
 
 int limit_toward_dir(enum axis_id axis) {

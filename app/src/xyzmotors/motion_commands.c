@@ -10,6 +10,7 @@
 #include "raster.h"
 #include "motion_planner.h"
 #include "serial_conn.h"      // top of motion_commands.c (for serial_conn_get_command / reply)
+#include "motor_limit.h"      // limit_report_all (SWITCHES command)
 
 
 
@@ -39,17 +40,14 @@ static volatile bool    scan_requested = false;
 static struct scan_job  requested_job;              // only written while scan_requested is false
 
 static volatile bool home_requested = false;
-static volatile bool reset_requested = false;
 
 /* set by main every loop (commands_set_gates) */
 static bool scan_ok     = false;    // SCAN may be accepted right now
 static bool job_running = false;    // a scan job is running (scanning or resting between faces)
-static bool in_error    = false;    // board is in ERROR (motors off): RESET is accepted
 
-void commands_set_gates(bool ok, bool running, bool error) {
+void commands_set_gates(bool ok, bool running) {
     scan_ok     = ok;
     job_running = running;
-    in_error    = error;
 }
 
 /* true only while parked in STOP MACHINE (the 60 min "nothing happened" power-down).
@@ -95,17 +93,6 @@ int control_command(const char *line) {
 
 
 
-    /* RESET: get out of ERROR (after a limit switch / e-stop / fault) WITHOUT homing.
-       main powers the drivers back up. that checks the e-stop is really released first:
-       released -> "READY", still pressed -> "ERR ESTOP_PRESSED" (send RESET again after releasing) */
-    if (strcmp(line, "RESET") == 0) {
-        if (!in_error) {
-            why_set("NOT_IN_ERROR");
-            return -1;                      // nothing to reset → ERR
-        }
-        reset_requested = true;             // flag for main
-        return 0;                           // → OK
-    }
 
     if (strcmp(line, "PAUSE") == 0) {
         motion_planner_stop();              // stop any running move (motors stay powered)
@@ -118,6 +105,12 @@ int control_command(const char *line) {
         return 0;
     }
 
+
+    /* SWITCHES: report all 3 limit switches now ("SWITCH X HIGH PRESSED" ...), any state */
+    if (strcmp(line, "SWITCHES") == 0) {
+        limit_report_all();
+        return 0;                           // → OK (after the 3 lines)
+    }
 
     if (strcmp(line, "RESUME") == 0) {
         // TODO: continue the scan, once the scan executor exists
@@ -269,14 +262,6 @@ bool scan_request_take(struct scan_job *job) {
     return true;
 }
 
-bool reset_request_take(void) {
-    if (!reset_requested) {
-        return false;
-    }
-    reset_requested = false;
-    return true;
-}
-
 bool home_request_take(void) {
     if (!home_requested) {
         return false;                      // nothing waiting
@@ -299,6 +284,7 @@ void handle_app_command(void) {
         snprintf(line, sizeof(line), "BOOT %s\n", boot_cause);
         serial_conn_reply(line);
         boot_cause = NULL;
+        limit_report_all();                      // + where each limit switch is right now
     }
 
     why[0] = '\0';
@@ -308,7 +294,7 @@ void handle_app_command(void) {
     } else if (is_scan_command(cmd)) {
         result = scan_command(cmd);
     } else {
-        result = control_command(cmd);                    // STOP / HOME / RESET / PAUSE / CANCEL / RESUME
+        result = control_command(cmd);                    // STOP / HOME / PAUSE / CANCEL / RESUME / SWITCHES
     }
 
     if (result != 0 && why[0] != '\0') {

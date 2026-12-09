@@ -2,6 +2,7 @@
 #include <string.h>
 #include <stdint.h>
 #include "raster.h"
+#include "motor_limit.h"        // limit_toward_dir: face dirs are "away/toward the switch"
 
 
 #define FULL_STEPS_PER_REV  200          // 1.8° motor
@@ -20,44 +21,47 @@ static const float steps_per_mm[3] = {
 };
 
 
-/* PLACEHOLDERS: real sizes/spacing TBD (ask Michael + Deven).
+/* MACHINE TRAVEL (motor_limit.c): X 1150, Y 1900, Z 850 mm total. the homed zero sits 10 mm off the
+   switch and the far end keeps a 10 mm margin, so a corner may be at most X 1130 / Y 1880 / Z 830 mm.
+   start_pos is in mm from home (+ = away from the switch). sweeps / rows are still in steps.
+   PLACEHOLDERS: real sizes/spacing TBD (ask Michael + Deven).
    Which face is which number: confirm with the app.
    MUST be above face_get, since C reads top to bottom. */
 static const struct face face_table[5] = {
     {   // face 1: top (sweep X, step over Y)
         .sweep_axis = AXIS_X, .step_axis = AXIS_Y,
         .sweep_steps = STEPS(6000),  .row_spacing = STEPS(200),  .rows = 3,
-        .start_dir = 1,       .step_dir = 1,    // X: 0 = right, 1 = left. starts at the RIGHT corner, so sweep left first
+        .start_dir = 1,       .step_dir = 1,    // sweep X away from home (471 mm), step Y away from home
         .sweep_interval_us = STEP_US(1000), .step_interval_us = STEP_US(500),     // Y step-over at jog speed (~157 mm/s)
-        .start_pos = { STEPS(0), STEPS(0), STEPS(200) },     // TODO: real corner (needs the face sizes + standoff)
+        .start_pos = { MM_XY(0), MM_XY(0), MM_Z(200) },       // mm. TODO: real corner (needs the face sizes + standoff)
     },
     {   // face 2: front (sweep X, step over Z)
         .sweep_axis = AXIS_X, .step_axis = AXIS_Z,
         .sweep_steps = STEPS(6000),  .row_spacing = STEPS(4700), .rows = 3,   // 4700 Z steps ≈ 15.6 mm
-        .start_dir = 1,       .step_dir = 1,    // X: sweep left first (from the right corner)
+        .start_dir = 1,       .step_dir = 1,    // sweep X away from home, step Z away from its switch
         .sweep_interval_us = STEP_US(1000), .step_interval_us = STEP_US(1000),    // Z slow for testing
-        .start_pos = { STEPS(0), STEPS(0), STEPS(200) },     // TODO: real corner (needs the face sizes + standoff)
+        .start_pos = { MM_XY(0), MM_XY(0), MM_Z(200) },       // mm. TODO: real corner
     },
     {   // face 3: right (sweep Y, step over Z)
         .sweep_axis = AXIS_Y, .step_axis = AXIS_Z,
         .sweep_steps = STEPS(6000),  .row_spacing = STEPS(4700), .rows = 3,
         .start_dir = 1,       .step_dir = 1,
         .sweep_interval_us = STEP_US(500), .step_interval_us = STEP_US(1000),
-        .start_pos = { STEPS(1200), STEPS(0), STEPS(200) },     // TODO: real corner (needs the face sizes + standoff)
+        .start_pos = { MM_XY(1130), MM_XY(0), MM_Z(200) },    // mm: X far end. TODO: real corner
     },
     {   // face 4: back (sweep X, step over Z)
         .sweep_axis = AXIS_X, .step_axis = AXIS_Z,
         .sweep_steps = STEPS(6000),  .row_spacing = STEPS(4700), .rows = 3,
-        .start_dir = 1,       .step_dir = 1,    // X: sweep left first (from the right corner)
+        .start_dir = 0,       .step_dir = 1,    // starts at the X far end: sweep X back TOWARD home (away would leave the travel)
         .sweep_interval_us = STEP_US(1000), .step_interval_us = STEP_US(1000),
-        .start_pos = { STEPS(1200), STEPS(2000), STEPS(200) },     // TODO: real corner (needs the face sizes + standoff)
+        .start_pos = { MM_XY(1130), MM_XY(1880), MM_Z(200) },  // mm: X + Y far end. TODO: real corner
     },
     {   // face 5: left (sweep Y, step over Z)
         .sweep_axis = AXIS_Y, .step_axis = AXIS_Z,
         .sweep_steps = STEPS(6000),  .row_spacing = STEPS(4700), .rows = 3,
         .start_dir = 1,       .step_dir = 1,
         .sweep_interval_us = STEP_US(500), .step_interval_us = STEP_US(1000),
-        .start_pos = { STEPS(-1200), STEPS(0), STEPS(200) },     // TODO: real corner (needs the face sizes + standoff)
+        .start_pos = { MM_XY(0), MM_XY(0), MM_Z(200) },       // mm: X home side (was -1200: behind home, impossible). TODO: real corner
     },
 };
 
@@ -98,7 +102,8 @@ int raster_build(const struct face *f, struct move *out, int max_moves) {
         if (count >= max_moves) return -1;
         memset(&out[count], 0, sizeof(struct move));
         out[count].steps[f->sweep_axis] = f->sweep_steps;
-        out[count].dir[f->sweep_axis]   = dir;               // the flipping copy, not f->
+        out[count].dir[f->sweep_axis]   = dir ? !limit_toward_dir(f->sweep_axis)      // 1 = away from the switch
+                                              :  limit_toward_dir(f->sweep_axis);     // 0 = toward it
         out[count].interval_us          = f->sweep_interval_us;
         count++;
 
@@ -107,7 +112,8 @@ int raster_build(const struct face *f, struct move *out, int max_moves) {
             if (count >= max_moves) return -1;
             memset(&out[count], 0, sizeof(struct move));
             out[count].steps[f->step_axis] = f->row_spacing;
-            out[count].dir[f->step_axis]   = f->step_dir;
+            out[count].dir[f->step_axis]   = f->step_dir ? !limit_toward_dir(f->step_axis)   // 1 = away
+                                                         :  limit_toward_dir(f->step_axis);  // 0 = toward
             out[count].interval_us         = f->step_interval_us;
             count++;
         }

@@ -5,7 +5,10 @@
 #include <stdint.h>       // uint32_t
 #include "raster.h"       // struct face (and stepgen.h comes along with it)
 
-#define JOG_INTERVAL_US   STEP_US(500)    // same speed in both step modes (~157 mm/s X/Y, ~6.7 mm/s Z)
+/* JOG SPEED PER AXIS (interval between steps, written for 1/4 step, same real speed in full step) */
+#define JOG_INTERVAL_X_US STEP_US(1000)   // X: ~78.5 mm/s
+#define JOG_INTERVAL_Y_US STEP_US(500)    // Y: ~157 mm/s
+#define JOG_INTERVAL_Z_US STEP_US(500)    // Z: ~6.7 mm/s (30:1 gearbox)
 #define JOG_MAX_STEPS     STEPS(8000)      // same max distance (~628 mm X/Y)
 
 int  motion_planner_init(void);
@@ -23,10 +26,13 @@ void motion_planner_mark_homed(uint8_t axis_mask); // home_all() succeeded for t
 void motion_planner_clear_homed(void);       // homing started / zero lost: soft limits off
 bool motion_planner_soft_limits_active(void);// homed AND no power cycle since
 
-/* after a limit switch fired: drive each axis whose switch fired AWAY from it until the switch
-   reads released, then LIMIT_CLEAR_MM further (see motor_limit.h). motors must still be powered.
-   0 = every hit axis is off its switch. -1 = a switch stayed pressed / the move couldn't run.
-   axis_out: the (first) axis that fired, for the message to the app (-1 = none) */
-int  motion_planner_limit_backoff(int *axis_out);
+
+/* scan coordinates: steps from home, + = AWAY from the switch (whatever LIMIT_TOWARD_DIR is) */
+int32_t motion_planner_get_coord(enum axis_id a);
+void    motion_planner_set_coord(enum axis_id a, int32_t coord);
+
+/* after a limit hit: move axis `a` `mm` AWAY from its switch (slow) and wait for it.
+   0 = done, not 0 = couldn't run / got stopped (STOP, e-stop, power off) */
+int  motion_planner_nudge_away(enum axis_id a, float mm);
 
 #endif

@@ -64,7 +64,7 @@ all the safety stuff should still .. work?  */
 /* "you are at this face's start corner": travel_to() then has nothing to do */
 static void assume_at_face_start(const struct face *f) {
     for (int a = 0; a < AXIS_COUNT; a++) {
-        stepgen_set_position(a, f->start_pos[a]);
+        motion_planner_set_coord(a, f->start_pos[a]);     // scan coordinates (+ = away from the switch)
     }
 }
 #endif
@@ -90,7 +90,7 @@ static bool scan_ready(bool homed) {
    (the per-axis stagger + rail settle delays live in power_up(), motors.c) */
 #define BOOT_STEP_DELAY_MS     100   // pause between each boot stage (pins settle, logs readable)
 #define BOOT_POWER_RETRY_MS    1000  // boot: wait this long between motor power-up tries
-#define BOOT_POWER_WAIT_MS     10000 // boot: give up retrying after this long -> ERROR (app sends RESET)
+#define BOOT_POWER_WAIT_MS     10000 // boot: give up retrying after this long -> ERROR (app sends HOME)
 
 
 /* ======================= THE STATES (our FSM) ======================= */
@@ -112,19 +112,20 @@ static bool any_driver_fault(void) {
            gpio_pin_get_dt(&z_axis.nfault) == 1;
 }
 
-/* anything critical while waiting? (IDLE + TASK COMPLETED)
+/* anything critical while waiting? (IDLE + TASK COMPLETED). a limit switch is NOT critical anymore:
+   its ISR just stops the move (see report_limit_hits).
    nFAULT only counts while powered: with motor power cut (after a STOP) the drivers can
    report undervoltage, which isn't a real fault */
 static bool critical_problem(void) {
     // !motors_hw_ok(): e-stop pressed or power latch dropped, even if the ISR edge was missed
     return (motors_powered() && (any_driver_fault() || !motors_hw_ok())) ||
-           limit_any_hit() || estop_triggered();
+           estop_triggered();
 }
 
-/* tell the app why power_up() failed (RESET / HOME from ERROR) */
+/* tell the app why power_up() failed (HOME from ERROR) */
 static void reply_power_fail(int r) {
     if (r == POWER_ERR_ESTOP) {
-        serial_conn_reply("ERR ESTOP_PRESSED\n");     // release the e-stop, then RESET again
+        serial_conn_reply("ERR ESTOP_PRESSED\n");     // release the e-stop, then HOME again
     } else if (r == POWER_ERR_ARM) {
         serial_conn_reply("ERR NO_MOTOR_POWER\n");    // power latch didn't turn on: motor supply?
     } else if (r == POWER_ERR_DRIVER) {
@@ -134,21 +135,31 @@ static void reply_power_fail(int r) {
     }
 }
 
-/* send "<what> <axis letter>\n", e.g. "LIMIT_CLEAR X\n" */
-static void reply_axis(const char *what, int axis) {
-    char msg[32];
-    snprintf(msg, sizeof(msg), "%s %c\n", what, (axis >= 0 && axis < AXIS_COUNT) ? "XYZ"[axis] : '?');
-    serial_conn_reply(msg);
-}
-
-/* first axis whose limit switch fired, -1 = none */
-static int first_limit_hit(void) {
+/* a limit switch fired (its ISR already stopped the move):
+   1. tell the app which one ("LIMIT X")
+   2. stand still LIMIT_PAUSE_MS
+   3. nudge that axis LIMIT_NUDGE_MM away from its switch
+   4. back to normal: no ERROR, motors stay on, the next jog goes either way.
+   commands that arrive meanwhile wait (one is kept) and run right after */
+static void report_limit_hits(void) {
     for (int a = 0; a < AXIS_COUNT; a++) {
-        if (limit_is_hit(a)) {
-            return a;
+        if (!limit_is_hit(a)) {
+            continue;
+        }
+        char msg[16];
+        snprintf(msg, sizeof(msg), "LIMIT %c\n", "XYZ"[a]);
+        serial_conn_reply(msg);
+        printk("LIMIT %c: stopped, waiting %d ms, then nudging %d mm away\n",
+               "XYZ"[a], LIMIT_PAUSE_MS, (int)LIMIT_NUDGE_MM);
+        limit_clear(a);                     // BEFORE the nudge, or the nudge looks "stopped"
+
+        k_msleep(LIMIT_PAUSE_MS);
+        if (motors_powered() && !estop_triggered()) {
+            if (motion_planner_nudge_away(a, LIMIT_NUDGE_MM) != 0) {
+                printk("LIMIT %c: nudge didn't finish\n", "XYZ"[a]);
+            }
         }
     }
-    return -1;
 }
 
 /* app asked to HOME. after a STOP the drivers are off: turn them back on first */
@@ -213,7 +224,7 @@ int main(void)
        BOOT_POWER_WAIT_MS (status LED: 2 blinks per try). still failing after that (e-stop
        pressed, motor supply off, a driver missing / faulted)? DON'T hang: start the main loop
        in ERROR, so the app can still talk to the board. it gets the reason + ERR CRITICAL, and
-       sends RESET once the problem is fixed. nothing moves: coils stay off until a command */
+       sends HOME once the problem is fixed. nothing moves: coils stay off until a command */
     int boot_power;
     int power_tries = 0;
     int64_t power_deadline = k_uptime_get() + BOOT_POWER_WAIT_MS;
@@ -221,7 +232,7 @@ int main(void)
         power_tries++;
         if (k_uptime_get() >= power_deadline) {
             printk("BOOT: motor power still not ready after %d tries (%d): starting in ERROR, "
-                   "fix it then send RESET\n", power_tries, boot_power);
+                   "fix it then send HOME\n", power_tries, boot_power);
             break;
         }
         printk("BOOT: motor power not ready (try %d, %d): check motor supply + e-stop, retrying\n",
@@ -250,7 +261,7 @@ int main(void)
     enum main_state state = AUTO_HOME_ON_BOOT ? STATE_HOMING : STATE_IDLE;
     if (boot_power != 0) {
         reply_power_fail(boot_power);       // e.g. ERR ESTOP_PRESSED / ERR NO_MOTOR_POWER / ERR DRIVER_FAULT
-        state = STATE_ERROR;                // -> ERR CRITICAL, fast blink. app: fix it, then RESET (or HOME)
+        state = STATE_ERROR;                // -> ERR CRITICAL, fast blink. app: fix it, then HOME
     }
     bool homed = SKIP_HOMING;               // can't scan until this is true (SKIP_HOMING: pretend we are)
     struct scan_job job = { 0 };            // robot is employed but im not...
@@ -263,8 +274,7 @@ int main(void)
         // what the command parser may accept right now:
         //   ONLY one j*b at a time 
         commands_set_gates(state == STATE_IDLE || state == STATE_TASK_COMPLETED,
-                           state == STATE_TASK || state == STATE_FACE_REST,
-                           state == STATE_ERROR);                     // RESET only in ERROR
+                           state == STATE_TASK || state == STATE_FACE_REST);
 
         switch (state) {
 
@@ -363,7 +373,7 @@ int main(void)
             // counts as the face's start height, so travel_to() leaves Z where it is, and later
             // faces come back to this same height (Z step-overs are counted from it)
             if (job_index == 0) {
-                stepgen_set_position(AXIS_Z, face_get(face)->start_pos[AXIS_Z]);
+                motion_planner_set_coord(AXIS_Z, face_get(face)->start_pos[AXIS_Z]);
             }
 #endif
 
@@ -384,9 +394,13 @@ int main(void)
                     done_since = k_uptime_get();
                     state = STATE_TASK_COMPLETED;
                 }
-            } else if (limit_any_hit() || estop_triggered()) {
-                serial_conn_reply("ERR LIMIT\n");                 // limit or e-stop mid-scan = critical
+            } else if (estop_triggered()) {
+                serial_conn_reply("ERR LIMIT\n");                 // e-stop mid-scan = critical (app: "limit or e-stop")
                 state = STATE_ERROR;
+            } else if (limit_any_hit()) {
+                report_limit_hits();                              // "LIMIT X": the switch stopped the scan
+                serial_conn_reply("ERR STOPPED\n");               // scan over, motors stay on, jog away + SCAN again
+                state = STATE_IDLE;
             } else if (r == -EACCES || r == -EDOM) {
                 // a move was refused BEFORE it started (idk some shit like toward a pressed switch / past the
                 // soft limit): nothing hit anything, motors still on. the face's corner or size
@@ -491,33 +505,21 @@ int main(void)
             if (!error_handled) {
                 bool estop = estop_triggered() || (motors_powered() && !motors_hw_ok());
 
-                // a LIMIT SWITCH fired (motors still powered, no e-stop): drive that axis back off
-                // its switch first, so it ends up well clear of it (motion_planner_limit_backoff)
-                int axis = first_limit_hit();
-                if (axis >= 0 && !estop && motors_powered()) {
-                    reply_axis("LIMIT_BACKOFF", axis);                // backing off this axis now
-                    int b = motion_planner_limit_backoff(NULL);
-                    reply_axis(b == 0 ? "LIMIT_CLEAR" : "ERR LIMIT_STUCK", axis);
-                }
 
                 safe_trigger();
                 if (estop) {
-                    serial_conn_reply("ERR ESTOP\n");                // release it, then RESET / HOME
+                    serial_conn_reply("ERR ESTOP\n");                // release it, then HOME
                 }
                 serial_conn_reply("ERR CRITICAL\n");
                 homed = false;
                 error_handled = true;
             }
 
-            /* the app gets out of ERROR with:
-                 RESET: power back up WITHOUT homing -> "READY"   (JOG works again; SCAN needs HOME
-                        except in JOGGING mode)
-                 HOME:  power back up + home        -> "HOMED"
-               both check the e-stop is really released first: still pressed -> "ERR ESTOP_PRESSED" */
+            /* the app gets out of ERROR with HOME: it checks the e-stop is really released,
+               powers back up, then homes (JOGGING: fake, nothing moves) -> "HOMED".
+               e-stop still pressed -> "ERR ESTOP_PRESSED", stays in ERROR */
             handle_app_command();
-            bool want_home  = home_request_take();
-            bool want_reset = reset_request_take();
-            if (want_home || want_reset) {
+            if (home_request_take()) {
                 estop_clear();                          // forget the old e-stop (power_up re-checks the pin)
                 limit_clear(AXIS_X);
                 limit_clear(AXIS_Y);
@@ -525,12 +527,7 @@ int main(void)
                 int p = power_up();                     // drivers were off: turn them back on
                 if (p == 0) {
                     error_handled = false;              // ready for the next error
-                    if (want_home) {
-                        state = STATE_HOMING;
-                    } else {
-                        serial_conn_reply("READY\n");
-                        state = STATE_IDLE;
-                    }
+                    state = STATE_HOMING;
                 } else {
                     reply_power_fail(p);                // e.g. ERR ESTOP_PRESSED: still in ERROR
                 }
@@ -573,7 +570,9 @@ int main(void)
             break;
         }
 
+        report_limit_hits();            // a switch stopped a move? "LIMIT X" to the app, then forget it
         motion_planner_idle_tick();     // nothing moved for a while? release X/Y (see motors_rest)
+        limit_report_changes();         // a switch changed? "SWITCH X HIGH PRESSED" to the app
         k_msleep(10);
     }
 }

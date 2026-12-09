@@ -61,9 +61,8 @@ bool motion_planner_soft_limits_active(void) {
 
 static const char axis_letter[AXIS_COUNT] = { 'X', 'Y', 'Z' };
 
-/* 0 = this move is allowed.
-   -EACCES: it moves an axis TOWARD a switch that's already pressed. the switch ISR only
-            fires on the edge to "pressed", so nothing else would stop it (hard stop!)
+/* 0 = this move is allowed. (moves toward a pressed limit switch are NOT refused anymore:
+            the switch ISR only stops a move when a switch BECOMES pressed)
    -EDOM:   the board is homed and the move would end outside the axis travel */
 static int check_move(const struct move *move) {
     bool soft = motion_planner_soft_limits_active();
@@ -74,11 +73,6 @@ static int check_move(const struct move *move) {
         }
         bool toward_switch = (move->dir[a] == limit_toward_dir(a));
 
-        if (toward_switch && limit_is_pressed(a)) {
-            printk("REFUSED: %c switch is pressed, won't move toward it (move away first)\n",
-                   axis_letter[a]);
-            return -EACCES;
-        }
 
         if (soft && (homed_mask & BIT(a))) {      // only axes that were really homed (not Z in PRE-ASSEMBLE)
             // distance from the homed zero, counted AWAY from the switch: 0 .. soft max
@@ -171,7 +165,8 @@ int motion_planner_jog(enum axis_id axis, int dir, uint32_t steps) {
     struct move move = { 0 };
     move.steps[axis] = steps;
     move.dir[axis]   = dir;
-    move.interval_us = JOG_INTERVAL_US;
+    static const uint32_t jog_us[AXIS_COUNT] = { JOG_INTERVAL_X_US, JOG_INTERVAL_Y_US, JOG_INTERVAL_Z_US };
+    move.interval_us = jog_us[axis];
 
     // wake the drivers + hand it to stepgen. this returns right away, the timer ISR does the stepping
     return start_move(&move);
@@ -212,19 +207,33 @@ static int run_move_and_wait(const struct move *move) {
 static const uint32_t travel_us[3] = { STEP_US(6284), STEP_US(6284), STEP_US(266) };   // X, Y, Z
 
 /* drive to a target position, ONE axis at a time: Z first, then X, then Y */
+/* SCAN COORDINATES (see raster.h): steps from home, + = away from the switch.
+   the step counter counts DIR 1 as +, so on an axis whose switch is at DIR 1 the signs flip */
+static int32_t away_sign(enum axis_id a) {
+    return (limit_toward_dir(a) == 0) ? 1 : -1;
+}
+
+int32_t motion_planner_get_coord(enum axis_id a) {
+    return away_sign(a) * stepgen_get_position(a);
+}
+
+void motion_planner_set_coord(enum axis_id a, int32_t coord) {
+    stepgen_set_position(a, away_sign(a) * coord);
+}
+
 static int travel_to(const int32_t target[3]) {
     const enum axis_id order[3] = { AXIS_Z, AXIS_X, AXIS_Y };
 
     for (int k = 0; k < 3; k++) {
         enum axis_id a = order[k];
 
-        int32_t delta = target[a] - stepgen_get_position(a);          // how far, and which way?
+        int32_t delta = target[a] - motion_planner_get_coord(a);      // how far, and which way? (+ = away from the switch)
         if (delta == 0) {
             continue;                                   // already there
         }
 
         struct move m = { 0 };
-        m.dir[a]       = (delta > 0) ? 1 :0; // positive → forward (1)
+        m.dir[a]       = (delta > 0) ? !limit_toward_dir(a) : limit_toward_dir(a);   // + = away from the switch
         m.steps[a]     = (delta > 0) ? delta : -delta;  // the size, always positive
         m.interval_us  = travel_us[a];
 
@@ -300,72 +309,15 @@ bool motion_planner_stop_requested(void) {
 }
 
 
-/* ======================= LIMIT SWITCH BACK-OFF ======================= */
+/* ======================= AFTER A LIMIT HIT: NUDGE AWAY ======================= */
+/* nudge speed per axis: X/Y ~25 mm/s, Z ~3.3 mm/s */
+static const uint32_t nudge_us[AXIS_COUNT] = { STEP_US(3142), STEP_US(3142), STEP_US(1000) };
 
-#define LIMIT_SETTLE_MS 600     // the switch's ~0.5 s filter: wait this long before trusting "released"
-
-/* back-off speed per axis: X/Y ~25 mm/s, Z ~3.3 mm/s (both run flat, no ramp) */
-static const uint32_t backoff_us[AXIS_COUNT] = { STEP_US(3142), STEP_US(3142), STEP_US(1000) };
-
-/* one move of `mm` AWAY from axis a's switch. 0 = ran to the end */
-static int backoff_move(enum axis_id a, float mm) {
+int motion_planner_nudge_away(enum axis_id a, float mm) {
     struct move m = { 0 };
     m.steps[a]    = (uint32_t)mm_to_steps(a, mm);
-    m.dir[a]      = !limit_toward_dir(a);
-    m.interval_us = backoff_us[a];
-    return run_move_and_wait(&m);       // STOP / e-stop / another switch -> not 0
-}
-
-int motion_planner_limit_backoff(int *axis_out) {
-    bool hit[AXIS_COUNT];
-    int  first = -1;
-
-    for (int a = 0; a < AXIS_COUNT; a++) {
-        hit[a] = limit_is_hit(a);
-        if (hit[a] && first < 0) {
-            first = a;
-        }
-    }
-    if (axis_out) {
-        *axis_out = first;
-    }
-    if (first < 0) {
-        return 0;                       // no switch fired: nothing to do
-    }
-
-    motion_planner_clear_stop();        // an old PAUSE must not block the back-off (a NEW STOP still does)
-    int result = 0;
-
-    for (int a = 0; a < AXIS_COUNT; a++) {
-        if (!hit[a]) {
-            continue;
-        }
-        limit_clear(a);                 // otherwise every back-off move looks "stopped by a limit"
-
-        // 1. away in chunks until the switch lets go
-        float moved = 0.0f;
-        while (limit_is_pressed(a) && moved < LIMIT_BACKOFF_MAX_MM) {
-            if (backoff_move(a, LIMIT_BACKOFF_CHUNK_MM) != 0) {
-                printk("ERROR! %c limit back-off interrupted\n", axis_letter[a]);
-                return -1;
-            }
-            moved += LIMIT_BACKOFF_CHUNK_MM;
-            k_msleep(LIMIT_SETTLE_MS);
-        }
-        if (limit_is_pressed(a)) {
-            printk("ERROR! %c switch still pressed after backing off %d mm (stuck / miswired?)\n",
-                   axis_letter[a], (int)moved);
-            result = -1;
-            continue;
-        }
-
-        // 2. then well clear of it
-        if (backoff_move(a, LIMIT_CLEAR_MM) != 0) {
-            printk("ERROR! %c limit back-off interrupted\n", axis_letter[a]);
-            return -1;
-        }
-        limit_clear(a);
-        printk("%c backed off its switch (%d mm)\n", axis_letter[a], (int)(moved + LIMIT_CLEAR_MM));
-    }
-    return result;
+    m.dir[a]      = !limit_toward_dir(a);       // AWAY from the switch
+    m.interval_us = nudge_us[a];
+    motion_planner_clear_stop();                // an old PAUSE must not block it (a NEW STOP still does)
+    return run_move_and_wait(&m);
 }

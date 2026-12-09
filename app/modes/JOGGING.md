@@ -6,10 +6,9 @@
 - **No homing.** `HOME` doesn't move anything. It just powers the drivers up and replies `HOMED`.
 - `JOG` works on X, Y and Z.
 - `SCAN` works any time. It starts from wherever the gantry is sitting, which counts as the first face's start corner.
-- Limit switches, back-off, e-stop and `RESET` work as in every mode:
-  - A switch stops motion and drives the axis away from it.
-  - The e-stop stops everything.
-  - The app recovers with `RESET`, which checks the e-stop is released first.
+- Limit switches and the e-stop work as in every mode:
+  - A switch **stops the move** and the app gets `LIMIT <axis>`. The board waits 3 s, nudges that axis 5 mm away from the switch, then takes commands again. Motors stay on, the next jog goes either way.
+  - The e-stop stops everything (Error state). The app recovers with `HOME`, which checks the e-stop is released first.
 - Use it when you only want to move things around by hand, with no homing involved.
 
 ## Steps (Claude)
@@ -24,7 +23,7 @@
    strings /Users/amy/gen-fwe/zephyrproject/build/zephyr/zephyr.elf | grep -c "SKIP_HOMING: not moving"   # must be 1
    ```
 4. **Don't change any other code.** If the build fails, show the error and stop. Don't "fix" code unless the user asks.
-5. Do **not** change `USE_REAL_DIMENSIONS` (motor_limit.h) unless the user says to. It stays on the test numbers.
+5. Don't touch `USE_REAL_DIMENSIONS` (motor_limit.h): it follows the mode. JOGGING uses no lengths; PRE-ASSEMBLE / ASSEMBLE use the real travel (X 1150, Y 1900, Z 850 mm), so after `HOME` moves past the far end are refused.
 6. Hand over: give the file to flash and the test checklist below.
 
 ## Hand-over to the user
@@ -33,8 +32,8 @@
 
 **Status LED at power-on:**
 - 3 blinks, then quiet: booted fine.
-- 2 blinks repeating: waiting for motor power (check the motor supply and e-stop). It retries for about 10 s, then gives up and goes to fast blinking. Fix the cause, then send `RESET`.
-- Fast steady blinking: error state. Send `RESET`.
+- 2 blinks repeating: waiting for motor power (check the motor supply and e-stop). It retries for about 10 s, then gives up and goes to fast blinking. Fix the cause, then send `HOME`.
+- Fast steady blinking: error state. Send `HOME`.
 
 **Test checklist** (hand on the e-stop):
 
@@ -42,11 +41,10 @@
 |---|---|---|
 | 1 | `JOG X 0 100`, `JOG Y 0 100`, `JOG Z 0 100` | Each moves **toward** its switch. If not, tell Claude which axis, so its `LIMIT_TOWARD_DIR` gets flipped |
 | 2 | `HOME` | `OK`, `HOMED`, nothing moves |
-| 3 | Small jogs toward a switch until it hits | `LIMIT_BACKOFF X`, then `LIMIT_CLEAR X`, then `ERR CRITICAL`. The axis ends up off its switch, plus 20 mm |
-| 4 | `RESET` | `OK`, then `READY`. Jogs work again |
-| 5 | Press the e-stop during a jog | `ERR ESTOP`, then `ERR CRITICAL` |
-| 6 | `RESET` with the e-stop still pressed | `OK`, then `ERR ESTOP_PRESSED` |
-| 7 | Release the e-stop, then `RESET` | `OK`, then `READY` |
-| 8 | Jog to a face corner, then `SCAN 0 1 3` | `OK`, `START 1`, `END 1`, `PROGRESS 1 1`, `DONE` |
+| 3 | Small jogs toward a switch until it hits | `LIMIT X`, the axis stops, 3 s later it nudges 5 mm away. Next jog works in either direction |
+| 4 | Press the e-stop during a jog | `ERR ESTOP`, then `ERR CRITICAL` |
+| 5 | `HOME` with the e-stop still pressed | `OK`, then `ERR ESTOP_PRESSED` |
+| 6 | Release the e-stop, then `HOME` | `OK`, then `HOMED` |
+| 7 | Jog to a face corner, then `SCAN 0 1 3` | `OK`, `START 1`, `END 1`, `PROGRESS 1 1`, `DONE` |
 
 **Careful:** the switch reacts about 0.5 s late, which is about 78 mm at jog speed. Use small jogs (100–400 steps) near the switches.
